@@ -10,14 +10,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   compile-agent:
+    if: github.ref == 'refs/heads/development/dynamic-trailing'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
       - name: Install GitHub Agentic Workflows compiler
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,3 +36,17 @@ jobs:
           path: .github/workflows/trailing-ai-diagnosis.lock.yml
           if-no-files-found: error
           retention-days: 7
+      - name: Commit compiled workflow on development branch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git branch --show-current)" = 'development/dynamic-trailing'
+          git add .github/workflows/trailing-ai-diagnosis.lock.yml
+          if git diff --cached --quiet; then
+            echo 'Compiled workflow unchanged'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'ci(trailing): update compiled read-only Copilot workflow'
+          git push origin HEAD:development/dynamic-trailing
