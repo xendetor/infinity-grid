@@ -27,4 +27,4 @@ jobs:
       - name: Install project and test dependencies
         run: python -m pip install -e '.[kraken]' pytest
       - name: Run isolated trailing regression tests
-        run: python -m pytest -vv -ra tests/test_trailing_state.py tests/test_trailing_config.py tests/test_trailing_edge_cases.py tests/test_trailing_execution.py
+        run: python -m pytest -vv -ra tests/test_trailing_state.py tests/test_trailing_config.py tests/test_trailing_edge_cases.py tests/test_trailing_execution.py tests/test_trailing_coordinator.py
