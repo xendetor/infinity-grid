@@ -1,7 +1,7 @@
 """Fail-closed market sell gateway for durable Dynamic Trailing intents.
 
-Only explicit live authorization can enable submission. Ambiguous responses
-remain UNKNOWN until reconciled; they are never retried blindly.
+Submission requires explicit authorization. A persisted claim prevents automatic
+resubmission after timeouts or process crashes. The exchange adapter is reused.
 """
 from decimal import Decimal, InvalidOperation
 from typing import Protocol
@@ -19,7 +19,7 @@ class MarketOrderAdapter(Protocol):
 
 
 class UnsafeMarketSubmission(RuntimeError):
-    """A sell cannot be safely submitted without manual reconciliation."""
+    """Order preconditions cannot be established safely."""
 
 
 class DynamicTrailingMarketGateway:
@@ -31,7 +31,7 @@ class DynamicTrailingMarketGateway:
         self.allow_live_orders = allow_live_orders
 
     def submit_triggered_sell(self, buy_txid: str) -> str | None:
-        """Persist a single submission claim before contacting the exchange."""
+        """Claim once before Kraken submission, never automatically retry."""
         record = self.service.repository.get(buy_txid)
         if record is None:
             raise KeyError(buy_txid)
@@ -47,7 +47,7 @@ class DynamicTrailingMarketGateway:
             truncated = Decimal(str(self.exchange.truncate(requested, "volume")))
             available = Decimal(str(self.exchange.get_pair_balance().base_available))
             lot_decimals = self.exchange.get_asset_pair_info().lot_decimals
-            if not isinstance(lot_decimals, int) or not 0 <= lot_decimals <= 18:
+            if type(lot_decimals) is not int or not 0 <= lot_decimals <= 18:
                 raise ValueError("Invalid Kraken lot precision")
             step = Decimal(1).scaleb(-lot_decimals)
         except (InvalidOperation, TypeError, ValueError, AttributeError) as exc:
@@ -56,19 +56,23 @@ class DynamicTrailingMarketGateway:
             raise UnsafeMarketSubmission("Volume precision would leave untracked remainder")
         if not available.is_finite() or available < requested:
             raise UnsafeMarketSubmission("Insufficient or invalid available base balance")
-        intent = self.service.claim_sell_submission(buy_txid)
-        if intent is None:
+        # A claimed submission must be reconciled even if the process crashes
+        # before the network request. Never reset SUBMITTING automatically.
+        if self.service.claim_sell_submission(buy_txid) is None:
             return None
         try:
             response = self.exchange.create_order(
                 ordertype="market", side="sell", volume=float(requested),
                 price=0.0, userref=self.userref, validate=False,
             )
-            txid = getattr(response, "txid", None)
-            if not isinstance(txid, str) or not txid.strip():
-                raise UnsafeMarketSubmission("Kraken returned no unambiguous transaction ID")
         except Exception:
             self.service.mark_submission_uncertain(buy_txid)
             raise
+        txid = getattr(response, "txid", None)
+        if not isinstance(txid, str) or not txid.strip():
+            self.service.mark_submission_uncertain(buy_txid)
+            raise UnsafeMarketSubmission("Kraken returned no unambiguous transaction ID")
+        # Do not classify a successful exchange acknowledgement as UNKNOWN if
+        # local persistence fails. SUBMITTING must be reconciled by txid/history.
         self.service.confirm_sell(buy_txid, txid)
         return txid
