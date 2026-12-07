@@ -1,8 +1,4 @@
-"""Pure, fail-closed order-intent transitions for trailing sells.
-
-The exchange adapter must reconcile the client reference before retrying an
-ambiguous submission. This module deliberately never calls Kraken itself.
-"""
+"""Pure durable, fail-closed state transitions for trailing sell intents."""
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import Enum
@@ -16,6 +12,9 @@ class SellPhase(str, Enum):
     PARTIALLY_FILLED = "partially_filled"
     FILLED = "filled"
     UNKNOWN = "unknown"
+    CANCELED = "canceled"
+    EXPIRED = "expired"
+    REJECTED = "rejected"
 
 
 @dataclass(frozen=True)
@@ -34,19 +33,19 @@ class SellIntent:
             raise ValueError("requested_volume must be finite and positive")
         if not self.executed_volume.is_finite() or not 0 <= self.executed_volume <= self.requested_volume:
             raise ValueError("invalid executed_volume")
-        if self.phase in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED, SellPhase.FILLED) and not self.exchange_txid:
-            raise ValueError("confirmed exchange states require exchange_txid")
+        if self.phase in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED, SellPhase.FILLED, SellPhase.CANCELED, SellPhase.EXPIRED) and not self.exchange_txid:
+            raise ValueError("exchange-confirmed states require exchange_txid")
         if self.phase is SellPhase.FILLED and self.executed_volume != self.requested_volume:
             raise ValueError("filled state requires full execution")
+        if self.phase in (SellPhase.CANCELED, SellPhase.EXPIRED, SellPhase.REJECTED) and self.executed_volume == self.requested_volume:
+            raise ValueError("terminal incomplete state cannot be fully filled")
 
     @property
     def may_submit(self) -> bool:
         return self.phase is SellPhase.TRIGGERED
 
     def trigger(self) -> "SellIntent":
-        if self.phase is not SellPhase.WATCHING:
-            return self
-        return replace(self, phase=SellPhase.TRIGGERED)
+        return replace(self, phase=SellPhase.TRIGGERED) if self.phase is SellPhase.WATCHING else self
 
     def begin_submission(self) -> "SellIntent":
         if not self.may_submit:
@@ -65,6 +64,12 @@ class SellIntent:
             raise ValueError("exchange_txid required")
         return replace(self, phase=SellPhase.OPEN, exchange_txid=exchange_txid)
 
+    def reject_submission(self) -> "SellIntent":
+        """Use only with definitive exchange rejection, never with a timeout."""
+        if self.phase is not SellPhase.SUBMITTING:
+            raise ValueError("rejection requires submitting phase")
+        return replace(self, phase=SellPhase.REJECTED)
+
     def reconcile_fill(self, cumulative_volume: Decimal) -> "SellIntent":
         if self.phase not in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED, SellPhase.FILLED):
             raise ValueError("cannot reconcile unconfirmed order")
@@ -73,3 +78,13 @@ class SellIntent:
         phase = (SellPhase.FILLED if cumulative_volume == self.requested_volume else
                  SellPhase.PARTIALLY_FILLED if cumulative_volume > 0 else SellPhase.OPEN)
         return replace(self, phase=phase, executed_volume=cumulative_volume)
+
+    def reconcile_terminal(self, status: SellPhase, cumulative_volume: Decimal) -> "SellIntent":
+        """Preserve any partial execution, but never retry the unfilled remainder."""
+        if status not in (SellPhase.CANCELED, SellPhase.EXPIRED):
+            raise ValueError("invalid terminal status")
+        if self.phase not in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED):
+            raise ValueError("terminal reconciliation requires confirmed order")
+        if not cumulative_volume.is_finite() or not self.executed_volume <= cumulative_volume < self.requested_volume:
+            raise ValueError("invalid terminal cumulative volume")
+        return replace(self, phase=status, executed_volume=cumulative_volume)
