@@ -27,31 +27,39 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
         """Register a confirmed buy rather than creating a limit sell."""
+        if self._config.dry_run:
+            LOG.info("Dry run: not registering an exchange-backed trailing position")
+            return
         if txid_to_delete is None:
             LOG.warning("Ignoring unassociated GridHODL trailing sell request")
             return
         order = self._rest_api.get_order_with_retry(txid=txid_to_delete)
-        if order.status != self._exchange_domain.CLOSED or order.vol_exec <= 0:
+        if (order.status != self._exchange_domain.CLOSED
+                or Decimal(str(order.vol_exec)) <= 0):
             LOG.warning("Buy %s not fully confirmed; awaiting reconciliation", txid_to_delete)
             return
         if (order.side != self._exchange_domain.BUY
                 or order.pair != self._rest_api.rest_altname
                 or order.userref != self._config.userref):
             raise ValueError("Buy does not belong to this bot and pair")
+        entry_price = Decimal(str(order.price))
+        volume = Decimal(str(order.vol_exec))
+        if (not entry_price.is_finite() or entry_price <= 0
+                or not volume.is_finite() or volume <= 0):
+            raise ValueError("Invalid confirmed buy price or volume")
         self._trailing_service.register_filled_buy(
             buy_txid=txid_to_delete,
-            entry_price=Decimal(str(order.price)),
-            executed_volume=Decimal(str(order.vol_exec)),
+            entry_price=entry_price,
+            executed_volume=volume,
             target_percent=Decimal(str(self._config.profit_target_percent)),
             trail_percent=Decimal(str(self._config.trailing_distance_percent)),
         )
         self._orderbook_table.remove(filters={"txid": txid_to_delete})
 
     def _submit_triggered_sells(self):
-        """Process durable triggers through the sole gateway, never direct API calls.
-
-        The live safety lock intentionally prevents submissions at this stage.
-        """
+        """Process durable triggers through the sole gateway, never direct API calls."""
+        if self._config.dry_run:
+            return
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.phase is SellPhase.TRIGGERED:
                 if not self._trailing_market.allow_live_orders:
