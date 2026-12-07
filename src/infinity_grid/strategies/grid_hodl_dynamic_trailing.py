@@ -62,18 +62,26 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                     or order.userref != self._config.userref):
                 raise ValueError("Trailing sell does not belong to this bot and pair")
             volume = Decimal(str(order.vol_exec))
-            if volume < intent.executed_volume or volume > intent.requested_volume:
+            if not volume.is_finite() or volume < intent.executed_volume or volume > intent.requested_volume:
                 raise ValueError("Invalid cumulative trailing sell volume")
+            if volume == intent.requested_volume and order.status != self._exchange_domain.CLOSED:
+                # Never mark complete on an unconfirmed exchange status.
+                continue
             self._trailing_service.reconcile_fill(intent.buy_txid, volume)
             # A filled position is durable. Follow-up buys require a separate
             # idempotent grid handoff and are intentionally not submitted here.
 
     def handle_filled_order_event(self, txid):
-        """Do not let GridHODL treat a trailing market fill as a limit sell."""
+        """Never route an unrecognized market sell into legacy limit-sell logic."""
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.exchange_txid == txid:
                 self._reconcile_confirmed_sells()
                 return
+        order = self._rest_api.get_orders_info(txid=txid)
+        if (order is not None and order.side == self._exchange_domain.SELL
+                and order.pair == self._rest_api.rest_altname
+                and order.userref == self._config.userref):
+            raise ValueError("Untracked sell fill requires manual reconciliation")
         super().handle_filled_order_event(txid)
 
     def on_message(self, message):
