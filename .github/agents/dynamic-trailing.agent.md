@@ -1,6 +1,6 @@
 ---
 name: dynamic-trailing
- description: Continue GridHODL dynamic trailing integration on the development branch
+description: Continue GridHODL dynamic trailing integration on the development branch
 ---
 
 # GridHODL Dynamic Trailing integration task
