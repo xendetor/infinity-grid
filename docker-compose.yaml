@@ -1,10 +1,10 @@
 # Development-only Docker Compose configuration for xendetor/infinity-grid.
-# Build this fork locally; never pull the upstream image for this strategy.
 name: infinity-grid
 services:
   infinity-grid:
     build:
       context: .
+      dockerfile: Dockerfile.dynamic-trailing
     depends_on:
       postgresql:
         condition: service_healthy
@@ -20,13 +20,11 @@ services:
       INFINITY_GRID_RUN_INTERVAL: 0.02
       INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS: 3
       INFINITY_GRID_RUN_MAX_INVESTMENT: 1000
-      # Until the full integration is validated, retain the existing strategy.
-      # To select the new strategy after validation: GridHODL_DynamicTrailing
+      # Keep the existing strategy until the integration is fully validated.
       INFINITY_GRID_RUN_STRATEGY: GridHODL
       INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT: "4.0"
       INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT: "0.5"
       INFINITY_GRID_RUN_EXCHANGE: Kraken
-      # Optional notifications:
       # INFINITY_GRID_RUN_TELEGRAM_TOKEN: ""
       # INFINITY_GRID_RUN_TELEGRAM_CHAT_ID: ""
       INFINITY_GRID_RUN_DB_HOST: postgresql
