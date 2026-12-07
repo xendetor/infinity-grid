@@ -1,14 +1,14 @@
-"""GridHODL variant with durable per-buy trailing positions.
+"""GridHODL with durable per-buy trailing and fail-closed market lifecycle.
 
-Market submission remains disabled until the full lifecycle and restart tests
-are complete. Never fall back to a limit sell for a triggered position.
+The live gateway is wired but locked pending explicit authorization and complete
+integration testing. Unknown submissions are never automatically retried.
 """
-
 from decimal import Decimal
 from logging import getLogger
 
 from infinity_grid.infrastructure.dynamic_trailing import DynamicTrailingRepository
 from infinity_grid.strategies.dynamic_trailing_service import DynamicTrailingService
+from infinity_grid.strategies.dynamic_trailing_market import DynamicTrailingMarketGateway
 from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
 
@@ -16,15 +16,17 @@ LOG = getLogger(__name__)
 
 
 class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
-    """Persist confirmed buys and reconcile each position independently."""
-
     def __init__(self, config, event_bus, state_machine, db):
         super().__init__(config, event_bus, state_machine, db)
         self._trailing_repository = DynamicTrailingRepository(db, config.userref)
         self._trailing_service = DynamicTrailingService(self._trailing_repository)
+        self._trailing_market = DynamicTrailingMarketGateway(
+            self._trailing_service, self._rest_api, config.userref,
+            allow_live_orders=False,
+        )
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
-        """Replace the inherited immediate limit sell with buy registration."""
+        """Register a confirmed buy rather than creating a limit sell."""
         if txid_to_delete is None:
             LOG.warning("Ignoring unassociated GridHODL trailing sell request")
             return
@@ -45,8 +47,21 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         )
         self._orderbook_table.remove(filters={"txid": txid_to_delete})
 
+    def _submit_triggered_sells(self):
+        """Process durable triggers through the sole gateway, never direct API calls.
+
+        The live safety lock intentionally prevents submissions at this stage.
+        """
+        for position, _ in self._trailing_repository.list_positions():
+            if position.sell.phase is SellPhase.TRIGGERED:
+                if not self._trailing_market.allow_live_orders:
+                    LOG.warning("Trailing sell %s is triggered but live orders are locked",
+                                position.trailing.buy_txid)
+                    continue
+                self._trailing_market.submit_triggered_sell(position.trailing.buy_txid)
+
     def _reconcile_confirmed_sells(self):
-        """Read existing order IDs; never infer an unknown submission succeeded."""
+        """Reconcile known Kraken order IDs without retrying unknown submissions."""
         for position, _ in self._trailing_repository.list_positions():
             intent = position.sell
             if intent.phase not in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED):
@@ -65,14 +80,12 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if not volume.is_finite() or volume < intent.executed_volume or volume > intent.requested_volume:
                 raise ValueError("Invalid cumulative trailing sell volume")
             if volume == intent.requested_volume and order.status != self._exchange_domain.CLOSED:
-                # Never mark complete on an unconfirmed exchange status.
                 continue
             self._trailing_service.reconcile_fill(intent.buy_txid, volume)
-            # A filled position is durable. Follow-up buys require a separate
-            # idempotent grid handoff and are intentionally not submitted here.
+            # Grid follow-up remains blocked until an idempotent handoff exists.
 
     def handle_filled_order_event(self, txid):
-        """Never route an unrecognized market sell into legacy limit-sell logic."""
+        """Never treat a trailing market fill as a legacy limit sell."""
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.exchange_txid == txid:
                 self._reconcile_confirmed_sells()
@@ -85,7 +98,6 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         super().handle_filled_order_event(txid)
 
     def on_message(self, message):
-        """Reuse base event handling and persist fresh ticker observations."""
         super().on_message(message)
         if not self._ready_to_trade:
             return
@@ -104,4 +116,4 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if position.sell.phase is SellPhase.WATCHING:
                 self._trailing_service.observe(position.trailing.buy_txid, price)
         self._reconcile_confirmed_sells()
-        # Triggered intents remain durable and intentionally unsubmitted.
+        self._submit_triggered_sells()
