@@ -1,8 +1,7 @@
 """GridHODL variant with durable per-buy trailing positions.
 
-This class intentionally does not submit market orders until the exchange
-submission and reconciliation path is implemented and tested. A triggered
-sell remains persisted and cannot silently fall back to a limit sell.
+Market submission remains disabled until the full lifecycle and restart tests
+are complete. Never fall back to a limit sell for a triggered position.
 """
 
 from decimal import Decimal
@@ -17,7 +16,7 @@ LOG = getLogger(__name__)
 
 
 class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
-    """Persist confirmed buys and observe each position independently."""
+    """Persist confirmed buys and reconcile each position independently."""
 
     def __init__(self, config, event_bus, state_machine, db):
         super().__init__(config, event_bus, state_machine, db)
@@ -27,14 +26,15 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
     def _new_sell_order(self, order_price, txid_to_delete=None):
         """Replace the inherited immediate limit sell with buy registration."""
         if txid_to_delete is None:
-            # No unassociated sell orders are permitted for this strategy.
             LOG.warning("Ignoring unassociated GridHODL trailing sell request")
             return
         order = self._rest_api.get_order_with_retry(txid=txid_to_delete)
         if order.status != self._exchange_domain.CLOSED or order.vol_exec <= 0:
             LOG.warning("Buy %s not fully confirmed; awaiting reconciliation", txid_to_delete)
             return
-        if order.side != self._exchange_domain.BUY or order.pair != self._rest_api.rest_altname or order.userref != self._config.userref:
+        if (order.side != self._exchange_domain.BUY
+                or order.pair != self._rest_api.rest_altname
+                or order.userref != self._config.userref):
             raise ValueError("Buy does not belong to this bot and pair")
         self._trailing_service.register_filled_buy(
             buy_txid=txid_to_delete,
@@ -45,10 +45,46 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         )
         self._orderbook_table.remove(filters={"txid": txid_to_delete})
 
+    def _reconcile_confirmed_sells(self):
+        """Read existing order IDs; never infer an unknown submission succeeded."""
+        for position, _ in self._trailing_repository.list_positions():
+            intent = position.sell
+            if intent.phase not in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED):
+                continue
+            if not intent.exchange_txid:
+                raise ValueError("Confirmed sell missing Kraken transaction ID")
+            order = self._rest_api.get_orders_info(txid=intent.exchange_txid)
+            if order is None:
+                continue
+            if (order.txid != intent.exchange_txid
+                    or order.side != self._exchange_domain.SELL
+                    or order.pair != self._rest_api.rest_altname
+                    or order.userref != self._config.userref):
+                raise ValueError("Trailing sell does not belong to this bot and pair")
+            volume = Decimal(str(order.vol_exec))
+            if volume < intent.executed_volume or volume > intent.requested_volume:
+                raise ValueError("Invalid cumulative trailing sell volume")
+            self._trailing_service.reconcile_fill(intent.buy_txid, volume)
+            # A filled position is durable. Follow-up buys require a separate
+            # idempotent grid handoff and are intentionally not submitted here.
+
+    def handle_filled_order_event(self, txid):
+        """Do not let GridHODL treat a trailing market fill as a limit sell."""
+        for position, _ in self._trailing_repository.list_positions():
+            if position.sell.exchange_txid == txid:
+                self._reconcile_confirmed_sells()
+                return
+        super().handle_filled_order_event(txid)
+
     def on_message(self, message):
-        """Reuse CoreBot event handling, then persist fresh ticker observations."""
+        """Reuse base event handling and persist fresh ticker observations."""
         super().on_message(message)
-        if message.channel != "ticker" or not self._ready_to_trade:
+        if not self._ready_to_trade:
+            return
+        if message.channel == "executions":
+            self._reconcile_confirmed_sells()
+            return
+        if message.channel != "ticker":
             return
         if message.ticker_data.symbol != self._rest_api.ws_symbol:
             return
@@ -59,4 +95,5 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.phase is SellPhase.WATCHING:
                 self._trailing_service.observe(position.trailing.buy_txid, price)
-            # Triggered orders remain durable and intentionally unsubmitted.
+        self._reconcile_confirmed_sells()
+        # Triggered intents remain durable and intentionally unsubmitted.
