@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   compile-agent:
@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: true
+          persist-credentials: false
       - name: Install GitHub Agentic Workflows compiler
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,17 +36,9 @@ jobs:
           path: .github/workflows/trailing-ai-diagnosis.lock.yml
           if-no-files-found: error
           retention-days: 7
-      - name: Commit compiled workflow on development branch only
-        shell: bash
+      - name: Explain installation requirement
         run: |
-          set -euo pipefail
-          test "$(git branch --show-current)" = 'development/dynamic-trailing'
-          git add .github/workflows/trailing-ai-diagnosis.lock.yml
-          if git diff --cached --quiet; then
-            echo 'Compiled workflow unchanged'
-            exit 0
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'ci(trailing): update compiled read-only Copilot workflow'
-          git push origin HEAD:development/dynamic-trailing
+          echo 'Compiled successfully; artifact uploaded.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Installing a .github/workflows/*.lock.yml file requires a credential authorized to modify GitHub Actions workflows.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'The default GITHUB_TOKEN is intentionally not used to push workflow changes.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'No workflow was activated, no production orders were placed, and master was not changed.' >> "$GITHUB_STEP_SUMMARY"
