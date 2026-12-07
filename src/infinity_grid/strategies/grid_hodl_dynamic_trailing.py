@@ -1,6 +1,6 @@
 """GridHODL with durable per-buy trailing and fail-closed market lifecycle.
 
-Live market orders remain locked pending integration tests and explicit approval.
+Live orders remain locked pending integration tests and explicit approval.
 """
 from decimal import Decimal
 from logging import getLogger
@@ -8,6 +8,7 @@ from logging import getLogger
 from infinity_grid.infrastructure.dynamic_trailing import DynamicTrailingRepository
 from infinity_grid.strategies.dynamic_trailing_service import DynamicTrailingService
 from infinity_grid.strategies.dynamic_trailing_market import DynamicTrailingMarketGateway
+from infinity_grid.strategies.trailing_followup import FollowupBuyHandoff
 from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
 
@@ -19,6 +20,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         super().__init__(config, event_bus, state_machine, db)
         self._trailing_repository = DynamicTrailingRepository(db, config.userref)
         self._trailing_service = DynamicTrailingService(self._trailing_repository)
+        self._followup_buys = FollowupBuyHandoff(db, config.userref)
         self._trailing_market = None
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
@@ -61,8 +63,55 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                     continue
                 self._trailing_market.submit_triggered_sell(position.trailing.buy_txid)
 
+    def _register_completed_followups(self):
+        """Recover filled positions after restart without creating duplicate handoffs."""
+        for position, _ in self._trailing_repository.list_positions():
+            sell = position.sell
+            if sell.phase is SellPhase.FILLED and sell.exchange_txid:
+                self._followup_buys.register(sell.exchange_txid, sell.buy_txid)
+
+    def _process_followup_buys(self):
+        """Use the original GridHODL buy method, with a durable pre-submit claim.
+
+        If an API call crashes or returns ambiguously, the handoff stays
+        uncertain and is not retried after restart. A human must reconcile it.
+        """
+        self._register_completed_followups()
+        if self._config.dry_run or self._trailing_market is None or not self._trailing_market.allow_live_orders:
+            return
+        for handoff in self._followup_buys.list_ready():
+            sell_txid = handoff["sell_txid"]
+            sell_order = self._rest_api.get_order_with_retry(txid=sell_txid)
+            if (sell_order.status != self._exchange_domain.CLOSED
+                    or sell_order.side != self._exchange_domain.SELL
+                    or sell_order.pair != self._rest_api.rest_altname
+                    or sell_order.userref != self._config.userref):
+                raise ValueError("Follow-up sell is not a confirmed bot sale")
+            position_record = self._trailing_repository.get(handoff["buy_txid"])
+            if position_record is None or position_record[0].sell.phase is not SellPhase.FILLED:
+                raise ValueError("Follow-up position is not fully filled")
+            if (self._orderbook_table.count(filters={"side": self._exchange_domain.BUY})
+                    >= self._config.n_open_buy_orders or self._max_investment_reached):
+                continue
+            if self._rest_api.get_pair_balance().quote_available <= self._amount_per_grid_plus_fee:
+                continue
+            price = self._get_buy_order_price(last_price=float(sell_order.price))
+            if not self._followup_buys.claim(sell_txid):
+                continue
+            # Reuse existing GridHODL method and its orderbook/pending-txid
+            # handling. Do not call create_order from a second implementation.
+            before = {order["txid"] for order in self._orderbook_table.get_orders(
+                filters={"side": self._exchange_domain.BUY})}
+            self.new_buy_order(order_price=price)
+            after = {order["txid"] for order in self._orderbook_table.get_orders(
+                filters={"side": self._exchange_domain.BUY})}
+            created = after - before
+            if len(created) == 1:
+                self._followup_buys.complete(sell_txid, created.pop())
+            else:
+                LOG.error("Follow-up %s remains uncertain; manual Kraken reconciliation required", sell_txid)
+
     def _reconcile_confirmed_sells(self):
-        """Persist cumulative fills and terminal states; never auto-resubmit."""
         for position, _ in self._trailing_repository.list_positions():
             intent = position.sell
             if intent.phase not in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED):
@@ -83,22 +132,23 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if order.status == self._exchange_domain.CLOSED:
                 if volume != intent.requested_volume:
                     raise ValueError("Closed trailing sell has unfilled remainder; manual reconciliation required")
-                self._trailing_service.reconcile_fill(intent.buy_txid, volume)
+                if self._trailing_service.reconcile_fill(intent.buy_txid, volume):
+                    self._followup_buys.register(intent.exchange_txid, intent.buy_txid)
             elif order.status in (self._exchange_domain.CANCELED, self._exchange_domain.EXPIRED):
                 if volume == intent.requested_volume:
                     raise ValueError("Terminal Kraken sell reports full fill; manual reconciliation required")
-                phase = (SellPhase.CANCELED if order.status == self._exchange_domain.CANCELED else SellPhase.EXPIRED)
+                phase = SellPhase.CANCELED if order.status == self._exchange_domain.CANCELED else SellPhase.EXPIRED
                 self._trailing_service.reconcile_terminal(intent.buy_txid, phase, volume)
-                LOG.error("Trailing sell %s ended %s with executed volume %s; remaining volume blocked",
+                LOG.error("Trailing sell %s ended %s with volume %s; remainder blocked",
                           intent.exchange_txid, phase.value, volume)
             elif volume < intent.requested_volume:
                 self._trailing_service.reconcile_fill(intent.buy_txid, volume)
-            # No automatic follow-up buy until idempotent grid handoff is implemented.
 
     def handle_filled_order_event(self, txid):
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.exchange_txid == txid:
                 self._reconcile_confirmed_sells()
+                self._process_followup_buys()
                 return
         order = self._rest_api.get_order_with_retry(txid=txid)
         if (order is not None and order.side == self._exchange_domain.SELL
@@ -113,6 +163,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             return
         if message.channel == "executions":
             self._reconcile_confirmed_sells()
+            self._process_followup_buys()
             return
         if message.channel != "ticker" or message.ticker_data.symbol != self._rest_api.ws_symbol:
             return
@@ -125,3 +176,4 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                 self._trailing_service.observe(position.trailing.buy_txid, price)
         self._reconcile_confirmed_sells()
         self._submit_triggered_sells()
+        self._process_followup_buys()
