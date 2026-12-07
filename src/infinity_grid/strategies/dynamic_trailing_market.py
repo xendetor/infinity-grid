@@ -1,7 +1,7 @@
 """Fail-closed market sell gateway for durable Dynamic Trailing intents.
 
-Only a verified, explicit live authorization can enable submission. Ambiguous
-responses remain UNKNOWN until reconciled; they are never retried blindly.
+Only explicit live authorization can enable submission. Ambiguous responses
+remain UNKNOWN until reconciled; they are never retried blindly.
 """
 from decimal import Decimal, InvalidOperation
 from typing import Protocol
@@ -13,6 +13,7 @@ from infinity_grid.strategies.trailing_execution import SellPhase
 class MarketOrderAdapter(Protocol):
     def truncate(self, amount: Decimal, amount_type: str) -> str: ...
     def get_pair_balance(self): ...
+    def get_asset_pair_info(self): ...
     def create_order(self, *, ordertype: str, side: str, volume: float,
                      price: float, userref: int, validate: bool = False): ...
 
@@ -45,9 +46,13 @@ class DynamicTrailingMarketGateway:
         try:
             truncated = Decimal(str(self.exchange.truncate(requested, "volume")))
             available = Decimal(str(self.exchange.get_pair_balance().base_available))
+            lot_decimals = self.exchange.get_asset_pair_info().lot_decimals
+            if not isinstance(lot_decimals, int) or not 0 <= lot_decimals <= 18:
+                raise ValueError("Invalid Kraken lot precision")
+            step = Decimal(1).scaleb(-lot_decimals)
         except (InvalidOperation, TypeError, ValueError, AttributeError) as exc:
             raise UnsafeMarketSubmission("Unverifiable Kraken precision or balance") from exc
-        if not truncated.is_finite() or truncated <= 0 or truncated != requested:
+        if not truncated.is_finite() or truncated <= 0 or truncated != requested or requested != requested.quantize(step):
             raise UnsafeMarketSubmission("Volume precision would leave untracked remainder")
         if not available.is_finite() or available < requested:
             raise UnsafeMarketSubmission("Insufficient or invalid available base balance")
@@ -63,8 +68,6 @@ class DynamicTrailingMarketGateway:
             if not isinstance(txid, str) or not txid.strip():
                 raise UnsafeMarketSubmission("Kraken returned no unambiguous transaction ID")
         except Exception:
-            # The exchange may have accepted the order even on timeout.
-            # A response without a valid txid is equally ambiguous.
             self.service.mark_submission_uncertain(buy_txid)
             raise
         self.service.confirm_sell(buy_txid, txid)
