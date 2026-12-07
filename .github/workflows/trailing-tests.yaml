@@ -1,0 +1,32 @@
+name: Dynamic trailing regression tests
+
+on:
+  push:
+    branches:
+      - development/dynamic-trailing
+  pull_request:
+    paths:
+      - 'src/infinity_grid/strategies/trailing_*.py'
+      - 'tests/test_trailing*.py'
+      - '.github/workflows/trailing-tests.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trailing-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install pytest
+      - name: Run isolated trailing regression tests
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_trailing_state.py tests/test_trailing_config.py tests/test_trailing_edge_cases.py tests/test_trailing_execution.py
