@@ -35,8 +35,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install project and test dependencies
-        run: python -m pip install -e '.[kraken]' pytest
+      - name: Install project and complete test dependencies
+        run: python -m pip install -e '.[kraken]' pytest pytest-asyncio pytest-timeout
       - name: Run all repository tests with no exchange credentials
         id: tests
         shell: bash
