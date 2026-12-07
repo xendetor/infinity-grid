@@ -30,6 +30,25 @@ class DynamicTrailingService:
         self._save(updated, revision)
         return triggered
 
+    def arm_native_sell(self, buy_txid: str, price: Decimal) -> bool:
+        """Persist target activation and native order intent in one revision.
+
+        Unlike observe(), this never waits for a local price reversal. Kraken
+        will trail from the point its native order is accepted. Existing local
+        trailing state remains compatible with the persistent repository.
+        """
+        if not price.is_finite() or price <= 0:
+            raise ValueError("Invalid native activation price")
+        position, revision = self._require(buy_txid)
+        if position.sell.phase is not SellPhase.WATCHING:
+            return False
+        state = position.trailing
+        if price < state.activation_price:
+            return False
+        updated = replace(state, armed=True, peak=price, sell_pending=True)
+        self._save(TrailingPosition(updated, position.sell.trigger()), revision)
+        return True
+
     def claim_sell_submission(self, buy_txid: str) -> SellIntent | None:
         position, revision = self._require(buy_txid)
         if position.sell.phase is not SellPhase.TRIGGERED:
