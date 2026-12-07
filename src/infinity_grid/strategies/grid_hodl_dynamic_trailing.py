@@ -20,10 +20,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         super().__init__(config, event_bus, state_machine, db)
         self._trailing_repository = DynamicTrailingRepository(db, config.userref)
         self._trailing_service = DynamicTrailingService(self._trailing_repository)
-        self._trailing_market = DynamicTrailingMarketGateway(
-            self._trailing_service, self._rest_api, config.userref,
-            allow_live_orders=False,
-        )
+        # The REST adapter is created in GridStrategyBase.run(), not __init__.
+        self._trailing_market = None
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
         """Register a confirmed buy rather than creating a limit sell."""
@@ -34,8 +32,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             LOG.warning("Ignoring unassociated GridHODL trailing sell request")
             return
         order = self._rest_api.get_order_with_retry(txid=txid_to_delete)
-        if (order.status != self._exchange_domain.CLOSED
-                or Decimal(str(order.vol_exec)) <= 0):
+        volume = Decimal(str(order.vol_exec))
+        if order.status != self._exchange_domain.CLOSED or not volume.is_finite() or volume <= 0:
             LOG.warning("Buy %s not fully confirmed; awaiting reconciliation", txid_to_delete)
             return
         if (order.side != self._exchange_domain.BUY
@@ -43,10 +41,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                 or order.userref != self._config.userref):
             raise ValueError("Buy does not belong to this bot and pair")
         entry_price = Decimal(str(order.price))
-        volume = Decimal(str(order.vol_exec))
-        if (not entry_price.is_finite() or entry_price <= 0
-                or not volume.is_finite() or volume <= 0):
-            raise ValueError("Invalid confirmed buy price or volume")
+        if not entry_price.is_finite() or entry_price <= 0:
+            raise ValueError("Invalid confirmed buy price")
         self._trailing_service.register_filled_buy(
             buy_txid=txid_to_delete,
             entry_price=entry_price,
@@ -60,6 +56,11 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         """Process durable triggers through the sole gateway, never direct API calls."""
         if self._config.dry_run:
             return
+        if self._trailing_market is None:
+            self._trailing_market = DynamicTrailingMarketGateway(
+                self._trailing_service, self._rest_api, self._config.userref,
+                allow_live_orders=False,
+            )
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.phase is SellPhase.TRIGGERED:
                 if not self._trailing_market.allow_live_orders:
