@@ -26,5 +26,5 @@ jobs:
           python-version: '3.12'
       - name: Install project and test dependencies
         run: python -m pip install -e '.[kraken]' pytest
-      - name: Run isolated trailing regression tests
-        run: python -m pytest -vv -ra tests/test_trailing_state.py tests/test_trailing_config.py tests/test_trailing_edge_cases.py tests/test_trailing_execution.py tests/test_trailing_coordinator.py tests/test_trailing_lifecycle.py
+      - name: Run trailing regression suite
+        run: python -m pytest -vv -ra tests/test_trailing_state.py tests/test_trailing_config.py tests/test_trailing_edge_cases.py tests/test_trailing_execution.py tests/test_trailing_coordinator.py tests/test_trailing_lifecycle.py tests/test_trailing_store.py
