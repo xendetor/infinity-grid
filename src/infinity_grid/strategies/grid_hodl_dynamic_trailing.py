@@ -5,7 +5,9 @@ Native orders remain disabled until explicit live approval and integration tests
 from decimal import Decimal
 from logging import getLogger
 
+from infinity_grid.core.state_machine import States
 from infinity_grid.infrastructure.dynamic_trailing import DynamicTrailingRepository
+from infinity_grid.models.exchange import OrderInfoSchema
 from infinity_grid.strategies.dynamic_trailing_service import DynamicTrailingService
 from infinity_grid.strategies.dynamic_trailing_native import DynamicTrailingNativeGateway
 from infinity_grid.strategies.trailing_followup import FollowupBuyHandoff
@@ -104,14 +106,16 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             else:
                 LOG.error("Follow-up %s uncertain; Kraken reconciliation required", sell_txid)
 
-    def _reconcile_confirmed_sells(self):
+    def _reconcile_confirmed_sells(self, received_order: OrderInfoSchema | None = None):
         for position, _ in self._trailing_repository.list_positions():
             intent = position.sell
             if intent.phase not in (SellPhase.OPEN, SellPhase.PARTIALLY_FILLED):
                 continue
             if not intent.exchange_txid:
                 raise ValueError("Confirmed sell missing Kraken transaction ID")
-            order = self._rest_api.get_order_with_retry(txid=intent.exchange_txid)
+            if received_order is not None and received_order.txid != intent.exchange_txid:
+                continue
+            order = received_order or self._rest_api.get_order_with_retry(txid=intent.exchange_txid)
             if order is None:
                 continue
             if (order.txid != intent.exchange_txid
@@ -143,21 +147,29 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             for position, _ in self._trailing_repository.list_positions()
         )
 
+    def _route_order_outside_grid(self, order: OrderInfoSchema) -> bool:
+        """Never interpret native executions as ordinary grid sell orders."""
+        if (order.side != self._exchange_domain.SELL
+                or order.pair != self._rest_api.rest_altname
+                or order.userref != self._config.userref):
+            return False
+        if not self._is_native_sell_txid(order.txid):
+            raise ValueError("Untracked sell order requires manual reconciliation")
+        self._reconcile_confirmed_sells(order)
+        self._orderbook_table.remove(filters={"txid": order.txid})
+        self._pending_txids_table.remove(order.txid)
+        return True
+
     def handle_filled_order_event(self, txid):
-        if self._is_native_sell_txid(txid):
-            self._reconcile_confirmed_sells()
+        order = self._rest_api.get_order_with_retry(txid=txid)
+        if order is not None and self._route_order_outside_grid(order):
             self._process_followup_buys()
             return
-        order = self._rest_api.get_order_with_retry(txid=txid)
-        if (order is not None and order.side == self._exchange_domain.SELL
-                and order.pair == self._rest_api.rest_altname
-                and order.userref == self._config.userref):
-            raise ValueError("Untracked sell fill requires manual reconciliation")
         super().handle_filled_order_event(txid)
 
     def on_message(self, message):
         super().on_message(message)
-        if not self._ready_to_trade:
+        if not self._ready_to_trade or self._state_machine.state != States.RUNNING:
             return
         if message.channel == "executions":
             self._reconcile_confirmed_sells()

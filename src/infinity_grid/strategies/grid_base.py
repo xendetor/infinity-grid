@@ -459,6 +459,10 @@ class GridStrategyBase:
             else:
                 self._orderbook_table.remove(filters={"txid": closed_order.txid})
 
+    def _route_order_outside_grid(self: Self, order: OrderInfoSchema) -> bool:
+        """Let specialized strategies consume an order before grid bookkeeping."""
+        return False
+
     def __sync_order_book(self: Self) -> None:
         """
         This function only gets triggered once during the setup of the
@@ -489,6 +493,8 @@ class GridStrategyBase:
         }
         something_changed = False
         for order in open_orders:
+            if self._route_order_outside_grid(order):
+                continue
             if order.txid not in local_txids:
                 LOG.info(
                     "  - Adding upstream order to local orderbook: %s",
@@ -511,6 +517,8 @@ class GridStrategyBase:
                 )
                 # ==============================================================
                 # Order was filled
+                if self._route_order_outside_grid(closed_order):
+                    continue
                 if closed_order.status == self._exchange_domain.CLOSED:
                     self.__update_order_book_handle_closed_order(
                         closed_order=closed_order,
@@ -1041,6 +1049,9 @@ class GridStrategyBase:
             )
             return
 
+        if self._route_order_outside_grid(order_details):
+            return
+
         if self._config.dry_run:
             LOG.info("DRY RUN: Not cancelling order: %s", txid)
             return
@@ -1130,6 +1141,9 @@ class GridStrategyBase:
             or order_details.userref != self._config.userref
         ):
             LOG.info("Order '%s' does not belong to this instance.", txid)
+            return
+
+        if self._route_order_outside_grid(order_details):
             return
 
         if self._pending_txids_table.count(filters={"txid": order_details.txid}) != 0:
