@@ -1,85 +1,48 @@
 name: Dynamic trailing regression tests
-
 on:
   push:
-    branches:
-      - development/dynamic-trailing
+    branches: [development/dynamic-trailing]
   pull_request:
-    paths:
-      - 'src/infinity_grid/strategies/trailing_*.py'
-      - 'src/infinity_grid/strategies/dynamic_trailing_service.py'
-      - 'src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py'
-      - 'src/infinity_grid/models/configuration.py'
-      - 'src/infinity_grid/infrastructure/dynamic_trailing.py'
-      - 'tests/test_trailing*.py'
-      - 'tests/test_dynamic_trailing*.py'
-      - 'tests/test_grid_hodl_dynamic_trailing*.py'
-      - '.github/workflows/trailing-tests.yaml'
+    paths: ['src/**', 'tests/**', '.github/workflows/trailing-tests.yaml']
   workflow_dispatch:
-
 permissions:
   contents: read
   issues: write
-
 jobs:
   trailing-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      KRAKEN_API_KEY: ''
-      KRAKEN_API_SECRET: ''
-      KRAKEN_API_PUBLIC_KEY: ''
-      KRAKEN_API_SECRET_KEY: ''
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install project and test dependencies
+      - name: Install test dependencies
         run: python -m pip install -e '.[kraken]' pytest pytest-asyncio pytest-timeout
-      - name: Run trailing regression suite
+      - name: Run offline trailing tests
         id: tests
         shell: bash
+        env:
+          KRAKEN_API_KEY: ''
+          KRAKEN_API_SECRET: ''
         run: |
           set -o pipefail
           python -m pytest -vv -ra tests/test_trailing_state.py tests/test_trailing_config.py tests/test_trailing_edge_cases.py tests/test_trailing_execution.py tests/test_trailing_coordinator.py tests/test_trailing_lifecycle.py tests/test_trailing_store.py tests/test_dynamic_trailing_repository.py tests/test_dynamic_trailing_service.py tests/test_grid_hodl_dynamic_trailing_integration.py 2>&1 | tee trailing-test-results.txt
-      - name: Publish failed test diagnostics to issue 2
+      - name: Publish diagnostics to issue 2
         if: ${{ failure() && steps.tests.outcome == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/development/dynamic-trailing' }}
         uses: actions/github-script@v7
         with:
-          github-token: ${{ github.token }}
           script: |
             const fs = require('fs');
-            const path = 'trailing-test-results.txt';
-            const raw = fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : 'Pytest log unavailable.';
-            const tail = raw.split(/\r?\n/).slice(-160).join('\n').slice(-15000);
+            const raw = fs.existsSync('trailing-test-results.txt') ? fs.readFileSync('trailing-test-results.txt', 'utf8') : 'No pytest output';
+            const tail = raw.split('\n').slice(-160).join('\n').slice(-15000);
             const safe = tail.replace(/```/g, "''' ").replace(/(KRAKEN_[A-Z_]*(?:KEY|SECRET|TOKEN)\s*[=:]\s*)\S+/gi, '$1[REDACTED]');
-            const runUrl = `https://<scrubbed-url-domain>/$%7Bcontext.repo.owner%7D/$%7Bcontext.repo.repo%7D/actions/runs/$%7Bcontext.runId%7D%60;
-            const body = [
-              '### Automated trailing regression failure',
-              `Commit: \`${context.sha}\``,
-              `Run: ${runUrl}`,
-              'Last 160 pytest output lines (maximum 15000 characters):',
-              '```text\n' + safe + '\n```',
-              'Offline diagnosis only. No Kraken orders, no master changes, no automatic merge.'
-            ].join('\n\n');
+            const url = 'https://<scrubbed-url-domain>' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId;
+            const body = '### Trailing regression failure\nCommit: ' + context.sha + '\nRun: ' + url + '\n\n```text\n' + safe + '\n```';
             await github.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: 2, body});
-      - name: Summarize failures
-        if: ${{ failure() && steps.tests.outcome == 'failure' }}
-        shell: bash
-        run: |
-          {
-            echo '## Dynamic trailing regression failed'
-            echo '```text'
-            tail -n 120 trailing-test-results.txt | head -c 14000
-            echo
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload test diagnostics
+      - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
