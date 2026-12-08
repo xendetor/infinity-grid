@@ -1,13 +1,13 @@
-"""GridHODL with durable per-buy trailing and fail-closed market lifecycle.
+"""GridHODL native Kraken trailing with durable per-buy sell lifecycle.
 
-Live orders remain locked pending integration tests and explicit approval.
+Native orders remain disabled until explicit live approval and integration tests.
 """
 from decimal import Decimal
 from logging import getLogger
 
 from infinity_grid.infrastructure.dynamic_trailing import DynamicTrailingRepository
 from infinity_grid.strategies.dynamic_trailing_service import DynamicTrailingService
-from infinity_grid.strategies.dynamic_trailing_market import DynamicTrailingMarketGateway
+from infinity_grid.strategies.dynamic_trailing_native import DynamicTrailingNativeGateway
 from infinity_grid.strategies.trailing_followup import FollowupBuyHandoff
 from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
@@ -52,30 +52,25 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         if self._config.dry_run:
             return
         if self._trailing_market is None:
-            self._trailing_market = DynamicTrailingMarketGateway(
+            self._trailing_market = DynamicTrailingNativeGateway(
                 self._trailing_service, self._rest_api, self._config.userref,
                 allow_live_orders=False,
             )
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.phase is SellPhase.TRIGGERED:
                 if not self._trailing_market.allow_live_orders:
-                    LOG.warning("Trailing sell %s triggered but live orders locked", position.trailing.buy_txid)
+                    LOG.warning("Native trailing %s armed; live orders locked", position.trailing.buy_txid)
                     continue
-                self._trailing_market.submit_triggered_sell(position.trailing.buy_txid)
+                self._trailing_market.submit_armed_sell(position.trailing.buy_txid)
 
     def _register_completed_followups(self):
-        """Recover filled positions after restart without creating duplicate handoffs."""
         for position, _ in self._trailing_repository.list_positions():
             sell = position.sell
             if sell.phase is SellPhase.FILLED and sell.exchange_txid:
                 self._followup_buys.register(sell.exchange_txid, sell.buy_txid)
 
     def _process_followup_buys(self):
-        """Use the original GridHODL buy method, with a durable pre-submit claim.
-
-        If an API call crashes or returns ambiguously, the handoff stays
-        uncertain and is not retried after restart. A human must reconcile it.
-        """
+        """Reuse original GridHODL buy method with durable pre-submit claim."""
         self._register_completed_followups()
         if self._config.dry_run or self._trailing_market is None or not self._trailing_market.allow_live_orders:
             return
@@ -98,8 +93,6 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             price = self._get_buy_order_price(last_price=float(sell_order.price))
             if not self._followup_buys.claim(sell_txid):
                 continue
-            # Reuse existing GridHODL method and its orderbook/pending-txid
-            # handling. Do not call create_order from a second implementation.
             before = {order["txid"] for order in self._orderbook_table.get_orders(
                 filters={"side": self._exchange_domain.BUY})}
             self.new_buy_order(order_price=price)
@@ -109,7 +102,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if len(created) == 1:
                 self._followup_buys.complete(sell_txid, created.pop())
             else:
-                LOG.error("Follow-up %s remains uncertain; manual Kraken reconciliation required", sell_txid)
+                LOG.error("Follow-up %s uncertain; Kraken reconciliation required", sell_txid)
 
     def _reconcile_confirmed_sells(self):
         for position, _ in self._trailing_repository.list_positions():
@@ -136,7 +129,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                     self._followup_buys.register(intent.exchange_txid, intent.buy_txid)
             elif order.status in (self._exchange_domain.CANCELED, self._exchange_domain.EXPIRED):
                 if volume == intent.requested_volume:
-                    raise ValueError("Terminal Kraken sell reports full fill; manual reconciliation required")
+                    raise ValueError("Terminal sell reports full fill; manual reconciliation required")
                 phase = SellPhase.CANCELED if order.status == self._exchange_domain.CANCELED else SellPhase.EXPIRED
                 self._trailing_service.reconcile_terminal(intent.buy_txid, phase, volume)
                 LOG.error("Trailing sell %s ended %s with volume %s; remainder blocked",
@@ -173,7 +166,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             return
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.phase is SellPhase.WATCHING:
-                self._trailing_service.observe(position.trailing.buy_txid, price)
+                self._trailing_service.arm_native_sell(position.trailing.buy_txid, price)
         self._reconcile_confirmed_sells()
         self._submit_triggered_sells()
         self._process_followup_buys()
