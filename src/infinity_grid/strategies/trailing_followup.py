@@ -55,6 +55,25 @@ class FollowupBuyHandoff:
             ).values(phase="submitted", followup_txid=followup_txid))
             return result.rowcount == 1
 
+    def reconcile_known_buy(self, sell_txid: str, followup_txid: str, exchange) -> bool:
+        """Resolve a claimed buy only when its Kraken txid is already known.
+
+        This deliberately does not guess which order belongs to an ambiguous
+        submission and never creates or retries a buy order.
+        """
+        handoff = self.get(sell_txid)
+        if handoff is None or handoff["phase"] != "uncertain":
+            return False
+        if not isinstance(followup_txid, str) or not followup_txid.strip():
+            raise ValueError("A known Kraken buy transaction ID is required")
+        order = exchange.get_order_with_retry(txid=followup_txid)
+        if (order is None or order.txid != followup_txid
+                or order.userref != self.userref
+                or order.side != "buy"
+                or order.pair != exchange.rest_altname):
+            raise ValueError("Kraken buy does not match the claimed handoff")
+        return self.complete(sell_txid, followup_txid)
+
     def list_ready(self) -> list[dict]:
         with self.engine.connect() as conn:
             return [dict(row) for row in conn.execute(select(self.table).where(
