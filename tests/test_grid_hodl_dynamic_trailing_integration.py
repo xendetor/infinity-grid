@@ -4,12 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
-from infinity_grid.strategies.trailing_execution import SellPhase
 
 
 def test_confirmed_buy_creates_persistent_position_without_limit_sell():
     strategy = object.__new__(GridHODLDynamicTrailingStrategy)
-    strategy._config = SimpleNamespace(userref=42, profit_target_percent=4.0, trailing_distance_percent=0.5)
+    strategy._config = SimpleNamespace(userref=42, profit_target_percent=4.0, trailing_distance_percent=0.5, dry_run=False)
     strategy._exchange_domain = SimpleNamespace(CLOSED="closed", BUY="buy")
     strategy._rest_api = Mock(rest_altname="BTCEUR")
     strategy._rest_api.get_order_with_retry.return_value = SimpleNamespace(
@@ -29,6 +28,7 @@ def test_confirmed_buy_creates_persistent_position_without_limit_sell():
 
 def test_unconfirmed_buy_does_not_create_position():
     strategy = object.__new__(GridHODLDynamicTrailingStrategy)
+    strategy._config = SimpleNamespace(dry_run=False)
     strategy._exchange_domain = SimpleNamespace(CLOSED="closed")
     strategy._rest_api = Mock()
     strategy._rest_api.get_order_with_retry.return_value = SimpleNamespace(status="open", vol_exec=0)
