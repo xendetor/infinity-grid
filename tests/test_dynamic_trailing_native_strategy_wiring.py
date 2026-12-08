@@ -3,13 +3,18 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
+
+from infinity_grid.core.state_machine import StateMachine, States
 from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
 
 
-def test_native_arming_on_target_uses_service_not_local_reversal():
+@pytest.mark.parametrize("state", [States.RUNNING, States.ERROR, States.SHUTDOWN_REQUESTED])
+def test_native_arming_on_target_uses_service_not_local_reversal(state):
     strategy = object.__new__(GridHODLDynamicTrailingStrategy)
     strategy._ready_to_trade = True
+    strategy._state_machine = StateMachine(initial_state=state)
     strategy._rest_api = SimpleNamespace(ws_symbol="BTC/EUR")
     strategy._trailing_repository = Mock()
     strategy._trailing_repository.list_positions.return_value = [(
@@ -25,9 +30,14 @@ def test_native_arming_on_target_uses_service_not_local_reversal():
     ))
     with patch("infinity_grid.strategies.grid_hodl.GridHODLStrategy.on_message"):
         strategy.on_message(message)
-    strategy._trailing_service.arm_native_sell.assert_called_once_with(
-        "buy-1", Decimal("52000"),
-    )
+    if state is States.RUNNING:
+        strategy._trailing_service.arm_native_sell.assert_called_once_with(
+            "buy-1", Decimal("52000"),
+        )
+    else:
+        strategy._trailing_service.arm_native_sell.assert_not_called()
+        strategy._submit_triggered_sells.assert_not_called()
+        strategy._process_followup_buys.assert_not_called()
     strategy._trailing_service.observe.assert_not_called()
 
 
