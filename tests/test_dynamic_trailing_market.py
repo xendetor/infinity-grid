@@ -25,6 +25,7 @@ def setup_gateway(phase=SellPhase.TRIGGERED, allow=False):
     service.claim_sell_submission.return_value = position.sell
     exchange = Mock()
     exchange.truncate.return_value = "0.01"
+    exchange.get_asset_pair_info.return_value = SimpleNamespace(lot_decimals=8)
     exchange.get_pair_balance.return_value = SimpleNamespace(base_available=0.02)
     exchange.create_order.return_value = SimpleNamespace(txid="sell-1")
     return DynamicTrailingMarketGateway(service, exchange, 123, allow_live_orders=allow), service, exchange
@@ -50,6 +51,15 @@ def test_precision_mismatch_fails_before_claim():
     with pytest.raises(UnsafeMarketSubmission, match="precision"):
         gateway.submit_triggered_sell("buy-1")
     service.claim_sell_submission.assert_not_called()
+
+
+def test_missing_lot_precision_fails_closed_before_claim():
+    gateway, service, exchange = setup_gateway(allow=True)
+    exchange.get_asset_pair_info.return_value = SimpleNamespace(lot_decimals=None)
+    with pytest.raises(UnsafeMarketSubmission, match="precision"):
+        gateway.submit_triggered_sell("buy-1")
+    service.claim_sell_submission.assert_not_called()
+    exchange.create_order.assert_not_called()
 
 
 def test_success_confirms_exchange_id():
