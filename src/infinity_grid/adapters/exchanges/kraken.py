@@ -412,7 +412,7 @@ class KrakenExchangeRESTServiceAdapter(IExchangeRESTService):
         ordertype: str,
         side: str,
         volume: float,
-        price: float,
+        price: float | Decimal | str,
         userref: int,
         validate: bool = False,
         oflags: str | None = None,
