@@ -74,6 +74,14 @@ class FollowupBuyHandoff:
             raise ValueError("Kraken buy does not match the claimed handoff")
         return self.complete(sell_txid, followup_txid)
 
+    def list_claimed(self) -> list[dict]:
+        """Include recovered buys so ownership survives local restarts."""
+        with self.engine.connect() as conn:
+            return [dict(row) for row in conn.execute(select(self.table).where(
+                self.table.c.userref == self.userref,
+                self.table.c.phase.in_(("uncertain", "submitted")),
+            )).mappings()]
+
     def list_ready(self) -> list[dict]:
         with self.engine.connect() as conn:
             return [dict(row) for row in conn.execute(select(self.table).where(

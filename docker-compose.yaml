@@ -20,8 +20,8 @@ services:
       INFINITY_GRID_RUN_INTERVAL: 0.02
       INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS: 3
       INFINITY_GRID_RUN_MAX_INVESTMENT: 1000
-      # Keep the existing strategy until the integration is fully validated.
-      INFINITY_GRID_RUN_STRATEGY: GridHODL
+      # Development profile: broker writes remain locked in this strategy.
+      INFINITY_GRID_RUN_STRATEGY: GridHODL_DynamicTrailing
       INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT: "4.0"
       INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT: "0.5"
       INFINITY_GRID_RUN_EXCHANGE: Kraken

@@ -4,6 +4,7 @@ Native orders remain disabled until explicit live approval and integration tests
 """
 from decimal import Decimal
 from logging import getLogger
+from time import monotonic
 
 from infinity_grid.core.state_machine import States
 from infinity_grid.infrastructure.dynamic_trailing import DynamicTrailingRepository
@@ -13,6 +14,7 @@ from infinity_grid.strategies.dynamic_trailing_native import DynamicTrailingNati
 from infinity_grid.strategies.trailing_followup import FollowupBuyHandoff
 from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
+from infinity_grid.strategies.trailing_order_reference import trailing_client_order_id
 
 LOG = getLogger(__name__)
 
@@ -24,6 +26,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._trailing_service = DynamicTrailingService(self._trailing_repository)
         self._followup_buys = FollowupBuyHandoff(db, config.userref)
         self._trailing_market = None
+        self._next_recovery_check = 0.0
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
         if self._config.dry_run:
@@ -33,12 +36,12 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             return
         order = self._rest_api.get_order_with_retry(txid=txid_to_delete)
         volume = Decimal(str(order.vol_exec))
-        if order.status != self._exchange_domain.CLOSED or not volume.is_finite() or volume <= 0:
+        if (order.status != self._exchange_domain.CLOSED or not volume.is_finite()
+                or volume <= 0 or volume != Decimal(str(getattr(order, "vol", volume)))):
             LOG.warning("Buy %s not fully confirmed; awaiting reconciliation", txid_to_delete)
             return
         if (order.side != self._exchange_domain.BUY
-                or order.pair != self._rest_api.rest_altname
-                or order.userref != self._config.userref):
+                or not self._belongs_to_grid(order)):
             raise ValueError("Buy does not belong to this bot and pair")
         entry_price = Decimal(str(order.price))
         if not entry_price.is_finite() or entry_price <= 0:
@@ -49,6 +52,97 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             trail_percent=Decimal(str(self._config.trailing_distance_percent)),
         )
         self._orderbook_table.remove(filters={"txid": txid_to_delete})
+
+    def _client_id(self, side, txid):
+        return trailing_client_order_id(side, self._config.userref, txid)
+
+    @staticmethod
+    def _observed_client_id(order):
+        return (getattr(order, "client_order_id", None) or "").replace("-", "").lower()
+
+    def _belongs_to_grid(self, order):
+        if order.pair != self._rest_api.rest_altname:
+            return False
+        client_id = self._observed_client_id(order)
+        if not client_id:
+            return order.userref == self._config.userref
+        if order.side != self._exchange_domain.BUY:
+            return False
+        return any(
+            client_id == self._client_id("buy", row["sell_txid"])
+            and row["followup_txid"] in (None, order.txid)
+            for row in self._followup_buys.list_claimed()
+        )
+
+    def _owns_native_sell(self, order, buy_txid):
+        if order.side != self._exchange_domain.SELL or order.pair != self._rest_api.rest_altname:
+            return False
+        client_id = self._observed_client_id(order)
+        if client_id:
+            return (client_id == self._client_id("sell", buy_txid)
+                    and order.ordertype == "trailing-stop")
+        return order.userref == self._config.userref
+
+    def _grid_order_writes_allowed(self):
+        return self._trailing_market is not None and self._trailing_market.allow_live_orders
+
+    def _exchange_open_grid_orders(self):
+        orders = {o.txid: o for o in super()._exchange_open_grid_orders()}
+        for row in self._followup_buys.list_claimed():
+            txid = row["followup_txid"]
+            if not txid or txid in orders:
+                continue
+            if not self._orderbook_table.count(filters={"txid": txid}):
+                continue
+            order = self._rest_api.get_order_with_retry(txid=txid)
+            if order.status in (self._exchange_domain.OPEN, self._exchange_domain.PENDING):
+                if not self._belongs_to_grid(order):
+                    raise ValueError("Tracked follow-up buy does not belong to this grid")
+                orders[txid] = order
+        return list(orders.values())
+
+    def _recover_before_grid_sync(self):
+        self._recover_uncertain_orders()
+        self._reconcile_confirmed_sells()
+        self._register_completed_followups()
+
+    def _recover_uncertain_orders(self):
+        for position, _ in self._trailing_repository.list_positions():
+            sell = position.sell
+            if sell.phase not in (SellPhase.SUBMITTING, SellPhase.UNKNOWN) or sell.exchange_txid:
+                continue
+            client_id = self._client_id("sell", sell.buy_txid)
+            order = self._rest_api.find_order_by_client_id(client_id)
+            if order is None:
+                continue
+            if (self._observed_client_id(order) != client_id
+                    or not self._owns_native_sell(order, sell.buy_txid)
+                    or Decimal(str(order.vol)) != sell.requested_volume):
+                raise ValueError("Recovered sell does not match persistent intent")
+            self._trailing_service.confirm_sell(sell.buy_txid, order.txid)
+        for row in self._followup_buys.list_uncertain():
+            client_id = self._client_id("buy", row["sell_txid"])
+            order = self._rest_api.find_order_by_client_id(client_id)
+            if order is None:
+                continue
+            if (self._observed_client_id(order) != client_id
+                    or order.side != self._exchange_domain.BUY
+                    or order.pair != self._rest_api.rest_altname
+                    or order.ordertype != "limit"):
+                raise ValueError("Recovered buy does not match persistent handoff")
+            self._assign_order_by_txid(order.txid)
+            self._followup_buys.complete(row["sell_txid"], order.txid)
+
+    def _before_grid_maintenance(self):
+        if not self._grid_order_writes_allowed():
+            return False
+        if self._followup_buys.list_uncertain():
+            return False
+        if any(position.sell.phase in (SellPhase.UNKNOWN, SellPhase.SUBMITTING)
+               for position, _ in self._trailing_repository.list_positions()):
+            return False
+        self._process_followup_buys()
+        return not self._followup_buys.list_uncertain()
 
     def _submit_triggered_sells(self):
         if self._config.dry_run:
@@ -74,15 +168,15 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
     def _process_followup_buys(self):
         """Reuse original GridHODL buy method with durable pre-submit claim."""
         self._register_completed_followups()
-        if self._config.dry_run or self._trailing_market is None or not self._trailing_market.allow_live_orders:
+        if self._config.dry_run or not self._grid_order_writes_allowed():
+            return
+        if self._followup_buys.list_uncertain():
             return
         for handoff in self._followup_buys.list_ready():
             sell_txid = handoff["sell_txid"]
             sell_order = self._rest_api.get_order_with_retry(txid=sell_txid)
             if (sell_order.status != self._exchange_domain.CLOSED
-                    or sell_order.side != self._exchange_domain.SELL
-                    or sell_order.pair != self._rest_api.rest_altname
-                    or sell_order.userref != self._config.userref):
+                    or not self._owns_native_sell(sell_order, handoff["buy_txid"])):
                 raise ValueError("Follow-up sell is not a confirmed bot sale")
             position_record = self._trailing_repository.get(handoff["buy_txid"])
             if position_record is None or position_record[0].sell.phase is not SellPhase.FILLED:
@@ -93,18 +187,19 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if self._rest_api.get_pair_balance().quote_available <= self._amount_per_grid_plus_fee:
                 continue
             price = self._get_buy_order_price(last_price=float(sell_order.price))
-            if not self._followup_buys.claim(sell_txid):
-                continue
-            before = {order["txid"] for order in self._orderbook_table.get_orders(
-                filters={"side": self._exchange_domain.BUY})}
-            self.new_buy_order(order_price=price)
-            after = {order["txid"] for order in self._orderbook_table.get_orders(
-                filters={"side": self._exchange_domain.BUY})}
-            created = after - before
-            if len(created) == 1:
-                self._followup_buys.complete(sell_txid, created.pop())
-            else:
-                LOG.error("Follow-up %s uncertain; Kraken reconciliation required", sell_txid)
+            acknowledged = None
+
+            def submit(**kwargs):
+                nonlocal acknowledged
+                if not self._followup_buys.claim(sell_txid):
+                    return None
+                kwargs.update(userref=None, client_order_id=self._client_id("buy", sell_txid))
+                acknowledged = self._rest_api.create_order(**kwargs)
+                return acknowledged
+
+            self.new_buy_order(order_price=price, submit=submit)
+            if acknowledged is not None:
+                self._followup_buys.complete(sell_txid, acknowledged.txid)
 
     def _reconcile_confirmed_sells(self, received_order: OrderInfoSchema | None = None):
         for position, _ in self._trailing_repository.list_positions():
@@ -119,9 +214,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if order is None:
                 continue
             if (order.txid != intent.exchange_txid
-                    or order.side != self._exchange_domain.SELL
-                    or order.pair != self._rest_api.rest_altname
-                    or order.userref != self._config.userref):
+                    or not self._owns_native_sell(order, intent.buy_txid)):
                 raise ValueError("Trailing sell does not belong to this bot and pair")
             volume = Decimal(str(order.vol_exec))
             if not volume.is_finite() or volume < intent.executed_volume or volume > intent.requested_volume:
@@ -149,12 +242,12 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
 
     def _route_order_outside_grid(self, order: OrderInfoSchema) -> bool:
         """Never interpret native executions as ordinary grid sell orders."""
-        if (order.side != self._exchange_domain.SELL
-                or order.pair != self._rest_api.rest_altname
-                or order.userref != self._config.userref):
+        if order.side != self._exchange_domain.SELL or order.pair != self._rest_api.rest_altname:
             return False
         if not self._is_native_sell_txid(order.txid):
-            raise ValueError("Untracked sell order requires manual reconciliation")
+            if not self._observed_client_id(order) and order.userref == self._config.userref:
+                raise ValueError("Untracked sell order requires manual reconciliation")
+            return False
         self._reconcile_confirmed_sells(order)
         self._orderbook_table.remove(filters={"txid": order.txid})
         self._pending_txids_table.remove(order.txid)
@@ -171,6 +264,10 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         super().on_message(message)
         if not self._ready_to_trade or self._state_machine.state != States.RUNNING:
             return
+        now = monotonic()
+        if now >= getattr(self, "_next_recovery_check", now + 1):
+            self._next_recovery_check = now + 30
+            self._recover_uncertain_orders()
         if message.channel == "executions":
             self._reconcile_confirmed_sells()
             self._process_followup_buys()

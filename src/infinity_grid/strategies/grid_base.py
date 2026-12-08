@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from logging import getLogger
 from time import sleep
-from typing import TYPE_CHECKING, Iterable, Self
+from typing import TYPE_CHECKING, Callable, Iterable, Self
 
 from infinity_grid.adapters import ExchangeAdapterRegistry
 from infinity_grid.core.event_bus import EventBus
@@ -32,6 +32,7 @@ from infinity_grid.infrastructure.database import (
 )
 from infinity_grid.models.configuration import BotConfigDTO
 from infinity_grid.models.exchange import (
+    CreateOrderResponseSchema,
     OnMessageSchema,
     OrderInfoSchema,
     TickerUpdateSchema,
@@ -326,6 +327,8 @@ class GridStrategyBase:
         # Check the fee and pair of the asset pair
         self.__retrieve_asset_information()
 
+        self._recover_before_grid_sync()
+
         # Append orders to local orderbook in case they are not saved yet
         self._assign_all_pending_transactions()
 
@@ -384,6 +387,21 @@ class GridStrategyBase:
             1 + self._config.fee
         )
 
+    def _recover_before_grid_sync(self: Self) -> None:
+        """Strategy-specific durable recovery before normal grid startup."""
+
+    def _exchange_open_grid_orders(self: Self) -> list[OrderInfoSchema]:
+        return self._rest_api.get_open_orders(userref=self._config.userref)
+
+    def _belongs_to_grid(self: Self, order: OrderInfoSchema) -> bool:
+        return order.pair == self._rest_api.rest_altname and order.userref == self._config.userref
+
+    def _grid_order_writes_allowed(self: Self) -> bool:
+        return True
+
+    def _before_grid_maintenance(self: Self) -> bool:
+        return self._grid_order_writes_allowed()
+
     def __update_orderbook_get_open_orders(self: Self) -> list[OrderInfoSchema]:
         """
         Retrieve all open orders from the upstream exchange that are related to
@@ -393,7 +411,7 @@ class GridStrategyBase:
 
         return [
             order
-            for order in self._rest_api.get_open_orders(userref=self._config.userref)
+            for order in self._exchange_open_grid_orders()
             if order.pair == self._rest_api.rest_altname
         ]
 
@@ -587,6 +605,9 @@ class GridStrategyBase:
             LOG.debug("Dry run, not checking price range.")
             return
 
+        if not self._before_grid_maintenance():
+            return
+
         LOG.debug("Check conditions for upgrading the grid...")
 
         if self.__check_pending_txids():
@@ -748,8 +769,10 @@ class GridStrategyBase:
         """
         Cancels all open buy orders and removes them from the orderbook.
         """
+        if not self._grid_order_writes_allowed():
+            return
         LOG.info("Cancelling all open buy orders...")
-        for order in self._rest_api.get_open_orders(userref=self._config.userref):
+        for order in self._exchange_open_grid_orders():
             if (
                 order.side == self._exchange_domain.BUY
                 and order.pair == self._rest_api.rest_altname
@@ -830,10 +853,12 @@ class GridStrategyBase:
         self: Self,
         order_price: float,
         txid_to_delete: str | None = None,
+        *,
+        submit: Callable[..., CreateOrderResponseSchema | None] | None = None,
     ) -> None:
-        """Places a new buy order."""
-        if self._config.dry_run:
-            LOG.info("Dry run, not placing buy order.")
+        """Places a new buy order, optionally through a durable submit callback."""
+        if self._config.dry_run or not self._grid_order_writes_allowed():
+            LOG.info("Buy submission disabled.")
             return
 
         if txid_to_delete is not None:
@@ -881,7 +906,8 @@ class GridStrategyBase:
 
             # Place a new buy order, append txid to pending list and delete
             # corresponding sell order from local orderbook.
-            placed_order = self._rest_api.create_order(
+            place = self._rest_api.create_order if submit is None else submit
+            placed_order = place(
                 ordertype="limit",
                 side=self._exchange_domain.BUY,
                 volume=volume,
@@ -891,6 +917,8 @@ class GridStrategyBase:
                 oflags="post",  # post-only buy orders
             )
 
+            if placed_order is None:
+                return
             self._pending_txids_table.add(placed_order.txid)
             self._assign_order_by_txid(placed_order.txid)
             return
@@ -920,10 +948,7 @@ class GridStrategyBase:
         # ======================================================================
         # Check if the order belongs to this bot and return if not
         ##
-        if (
-            order_details.pair != self._rest_api.rest_altname
-            or order_details.userref != self._config.userref
-        ):
+        if not self._belongs_to_grid(order_details):
             LOG.debug(
                 "Filled order %s was not from this bot or pair.",
                 txid,
@@ -1039,10 +1064,7 @@ class GridStrategyBase:
 
         order_details: OrderInfoSchema = self._rest_api.get_order_with_retry(txid=txid)
 
-        if (
-            order_details.pair != self._rest_api.rest_altname
-            or order_details.userref != self._config.userref
-        ):
+        if not self._belongs_to_grid(order_details):
             LOG.debug(
                 "Not handling cancellation for order '%s' - not from this instance.",
                 txid,
@@ -1052,8 +1074,8 @@ class GridStrategyBase:
         if self._route_order_outside_grid(order_details):
             return
 
-        if self._config.dry_run:
-            LOG.info("DRY RUN: Not cancelling order: %s", txid)
+        if self._config.dry_run or not self._grid_order_writes_allowed():
+            LOG.info("Cancel disabled for order: %s", txid)
             return
 
         LOG.info("Cancelling order: '%s'", txid)
@@ -1136,10 +1158,7 @@ class GridStrategyBase:
         order_details: OrderInfoSchema = self._rest_api.get_order_with_retry(txid=txid)
         LOG.debug("- Order information: %s", order_details)
 
-        if (
-            order_details.pair != self._rest_api.rest_altname
-            or order_details.userref != self._config.userref
-        ):
+        if not self._belongs_to_grid(order_details):
             LOG.info("Order '%s' does not belong to this instance.", txid)
             return
 

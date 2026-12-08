@@ -49,6 +49,7 @@ class OrderInfoSchema(BaseModel):
     pair: str = Field(..., min_length=1, description="Asset pair name")
     price: float = Field(..., ge=0, description="Order price")
     ordertype: str | None = None
+    client_order_id: str | None = None
     side: str = Field(..., description="Order side (buy/sell)")
     status: str = Field(..., description="Order status")
     txid: str = Field(..., min_length=1, description="Transaction ID")

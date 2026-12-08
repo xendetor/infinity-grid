@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 
 from infinity_grid.strategies.kraken_native_trailing import build_native_trailing_sell
 from infinity_grid.strategies.trailing_execution import SellPhase
+from infinity_grid.strategies.trailing_order_reference import trailing_client_order_id
 
 
 class UnsafeNativeTrailingSubmission(RuntimeError):
@@ -57,7 +58,8 @@ class DynamicTrailingNativeGateway:
             response = self.exchange.create_order(
                 ordertype=spec.ordertype, side=spec.side,
                 volume=float(spec.volume), price=spec.price,
-                userref=self.userref, validate=False,
+                userref=None, validate=False,
+                client_order_id=trailing_client_order_id("sell", self.userref, buy_txid),
             )
         except Exception:
             self.service.mark_submission_uncertain(buy_txid)

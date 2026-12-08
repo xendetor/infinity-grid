@@ -9,6 +9,7 @@ from infinity_grid.strategies.dynamic_trailing_native import (
     DynamicTrailingNativeGateway, UnsafeNativeTrailingSubmission,
 )
 from infinity_grid.strategies.trailing_execution import SellPhase
+from infinity_grid.strategies.trailing_order_reference import trailing_client_order_id
 
 
 def _gateway(phase=SellPhase.TRIGGERED, armed=True, live=False):
@@ -48,7 +49,8 @@ def test_native_order_uses_relative_offset_and_persists_txid():
     exchange.truncate.assert_called_once_with(amount=Decimal("0.01"), amount_type="volume")
     exchange.create_order.assert_called_once_with(
         ordertype="trailing-stop", side="sell", volume=0.01,
-        price="+0.5%", userref=42, validate=False,
+        price="+0.5%", userref=None, validate=False,
+        client_order_id=trailing_client_order_id("sell", 42, "buy-1"),
     )
     service.confirm_sell.assert_called_once_with("buy-1", "native-123")
 

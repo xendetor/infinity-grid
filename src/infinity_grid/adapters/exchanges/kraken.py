@@ -210,7 +210,8 @@ class KrakenExchangeRESTServiceAdapter(IExchangeRESTService):
             side=order_info["descr"]["type"],
             status=order_info["status"],
             txid=txid,
-            userref=order_info["userref"],
+            userref=order_info.get("userref") if order_info.get("userref") is not None else 0,
+            client_order_id=order_info.get("cl_ord_id"),
             vol_exec=order_info["vol_exec"],
             vol=order_info["vol"],
         )
@@ -227,6 +228,23 @@ class KrakenExchangeRESTServiceAdapter(IExchangeRESTService):
         )["open"].items():
             orders.append(self._parse_order(txid, order))
         return orders
+
+    def find_order_by_client_id(self, client_order_id: str) -> OrderInfoSchema | None:
+        """Use read-only exchange filters. A miss never authorizes a retry."""
+        params = {"cl_ord_id": client_order_id}
+        opened = self.__user_service.get_open_orders(extra_params=params)["open"]
+        closed_response = self.__user_service.get_closed_orders(extra_params=params)
+        closed = closed_response["closed"]
+        if closed_response.get("count", len(closed)) > len(closed):
+            raise ValueError("Incomplete Kraken client order lookup")
+        candidates = {}
+        for txid, payload in list(opened.items()) + list(closed.items()):
+            if payload.get("cl_ord_id", "").replace("-", "").lower() != client_order_id:
+                raise ValueError("Kraken returned an unmatched client order ID")
+            candidates[txid] = self._parse_order(txid, payload)
+        if len(candidates) > 1:
+            raise ValueError("Ambiguous Kraken client order ID")
+        return next(iter(candidates.values()), None)
 
     def get_order_with_retry(
         self: Self,
@@ -410,11 +428,17 @@ class KrakenExchangeRESTServiceAdapter(IExchangeRESTService):
         side: str,
         volume: float,
         price: float | Decimal | str,
-        userref: int,
+        userref: int | None,
         validate: bool = False,
         oflags: str | None = None,
+        client_order_id: str | None = None,
     ) -> CreateOrderResponseSchema:
         """Create a new order."""
+        extra = {"asset_class": self.__asset_class}
+        if client_order_id is not None:
+            if userref is not None:
+                raise ValueError("Kraken userref and client order ID are mutually exclusive")
+            extra["cl_ord_id"] = client_order_id
         return CreateOrderResponseSchema(
             txid=self.__trade_service.create_order(
                 ordertype=ordertype,
@@ -425,7 +449,7 @@ class KrakenExchangeRESTServiceAdapter(IExchangeRESTService):
                 userref=userref,
                 validate=validate,
                 oflags=oflags,
-                extra_params={"asset_class": self.__asset_class},
+                extra_params=extra,
             )["txid"][0],
         )
 
