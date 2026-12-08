@@ -1,0 +1,60 @@
+name: Dynamic trailing development image and PostgreSQL
+on:
+  push:
+    branches: [development/dynamic-trailing]
+    paths: ['src/**', 'Dockerfile.dynamic-trailing', 'docker-compose.yaml', 'pyproject.toml', '.github/workflows/trailing-compose-smoke.yaml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose-development-smoke:
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: trailing-smoke
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Compose and build development image
+        run: |
+          docker compose config --quiet
+          docker compose build infinity-grid
+      - name: Verify CLI wiring and initialize an ephemeral PostgreSQL database
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose up --wait postgresql
+          docker compose run --rm --no-deps -T infinity-grid --help > /tmp/trailing-cli-help.txt
+          grep -q 'GridHODL_DynamicTrailing' /tmp/trailing-cli-help.txt
+          docker compose run --rm --no-deps -T --entrypoint python infinity-grid - <<'PY'
+          import os
+          from decimal import Decimal
+          from types import SimpleNamespace
+          from unittest.mock import Mock
+          from infinity_grid.core.state_machine import StateMachine
+          from infinity_grid.services.database import DBConnect
+          from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
+
+          env = os.environ
+          assert env['INFINITY_GRID_RUN_STRATEGY'] == 'GridHODL_DynamicTrailing'
+          assert env['INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT'] == '4.0'
+          assert env['INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT'] == '0.5'
+          db = DBConnect(SimpleNamespace(sqlite_file=None, **{
+              'db_' + key: env['INFINITY_GRID_RUN_DB_' + key.upper()]
+              for key in ('host', 'port', 'name', 'user', 'password')
+          }))
+          try:
+              bot = GridHODLDynamicTrailingStrategy(SimpleNamespace(userref=4242), Mock(), StateMachine(), db)
+              assert not bot._grid_order_writes_allowed()
+              service = bot._trailing_service
+              assert service.register_filled_buy('offline-buy', Decimal('50000'), Decimal('0.01'), Decimal('4'), Decimal('0.5'))
+              assert service.arm_native_sell('offline-buy', Decimal('52000'))
+              assert bot._trailing_repository.get('offline-buy')[0].trailing.armed
+          finally:
+              db.close()
+          PY
+      - name: Clean up test containers and volumes
+        if: always()
+        run: docker compose down --volumes --remove-orphans
