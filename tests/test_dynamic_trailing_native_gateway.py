@@ -1,4 +1,4 @@
-"""Offline safety checks for the native trailing submission boundary."""
+"""Offline safety checks for native trailing submission; never place real orders."""
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -45,11 +45,30 @@ def test_native_submission_requires_activation():
 def test_native_order_uses_relative_offset_and_persists_txid():
     gateway, service, exchange = _gateway(live=True)
     assert gateway.submit_armed_sell("buy-1") == "native-123"
+    exchange.truncate.assert_called_once_with(amount=Decimal("0.01"), amount_type="volume")
     exchange.create_order.assert_called_once_with(
         ordertype="trailing-stop", side="sell", volume=0.01,
         price="+0.5%", userref=42, validate=False,
     )
     service.confirm_sell.assert_called_once_with("buy-1", "native-123")
+
+
+def test_missing_ordermin_fails_before_claim():
+    gateway, service, exchange = _gateway(live=True)
+    exchange.get_asset_pair_info.return_value.ordermin = None
+    with pytest.raises(UnsafeNativeTrailingSubmission):
+        gateway.submit_armed_sell("buy-1")
+    service.claim_sell_submission.assert_not_called()
+    exchange.create_order.assert_not_called()
+
+
+def test_precision_mismatch_fails_before_claim():
+    gateway, service, exchange = _gateway(live=True)
+    exchange.truncate.return_value = "0.009"
+    with pytest.raises(UnsafeNativeTrailingSubmission):
+        gateway.submit_armed_sell("buy-1")
+    service.claim_sell_submission.assert_not_called()
+    exchange.create_order.assert_not_called()
 
 
 def test_timeout_marks_submission_uncertain_without_retry():
