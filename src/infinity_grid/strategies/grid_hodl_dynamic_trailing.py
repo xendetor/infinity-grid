@@ -66,7 +66,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         client_id = self._observed_client_id(order)
         if not client_id:
             return order.userref == self._config.userref
-        if order.side != self._exchange_domain.BUY:
+        if order.side != self._exchange_domain.BUY or order.ordertype != "limit":
             return False
         return any(
             client_id == self._client_id("buy", row["sell_txid"])
@@ -82,6 +82,16 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             return (client_id == self._client_id("sell", buy_txid)
                     and order.ordertype == "trailing-stop")
         return order.userref == self._config.userref
+
+    @property
+    def _investment(self):
+        """Keep the existing grid limit inclusive of persisted unsold holdings."""
+        unsold_at_cost = sum(
+            position.trailing.entry_price
+            * (position.sell.requested_volume - position.sell.executed_volume)
+            for position, _ in self._trailing_repository.list_positions()
+        )
+        return super()._investment + float(unsold_at_cost)
 
     def _grid_order_writes_allowed(self):
         return self._trailing_market is not None and self._trailing_market.allow_live_orders
@@ -131,6 +141,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                     or order.ordertype != "limit"):
                 raise ValueError("Recovered buy does not match persistent handoff")
             self._assign_order_by_txid(order.txid)
+            if order.status == self._exchange_domain.CLOSED:
+                self._new_sell_order(order.price, order.txid)
             self._followup_buys.complete(row["sell_txid"], order.txid)
 
     def _before_grid_maintenance(self):
@@ -175,11 +187,14 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         for handoff in self._followup_buys.list_ready():
             sell_txid = handoff["sell_txid"]
             sell_order = self._rest_api.get_order_with_retry(txid=sell_txid)
-            if (sell_order.status != self._exchange_domain.CLOSED
+            if (sell_order is None or sell_order.txid != sell_txid
+                    or sell_order.status != self._exchange_domain.CLOSED
                     or not self._owns_native_sell(sell_order, handoff["buy_txid"])):
                 raise ValueError("Follow-up sell is not a confirmed bot sale")
             position_record = self._trailing_repository.get(handoff["buy_txid"])
-            if position_record is None or position_record[0].sell.phase is not SellPhase.FILLED:
+            if (position_record is None or position_record[0].sell.phase is not SellPhase.FILLED
+                    or position_record[0].sell.exchange_txid != sell_txid
+                    or Decimal(str(sell_order.vol_exec)) != position_record[0].sell.requested_volume):
                 raise ValueError("Follow-up position is not fully filled")
             if (self._orderbook_table.count(filters={"side": self._exchange_domain.BUY})
                     >= self._config.n_open_buy_orders or self._max_investment_reached):
@@ -264,23 +279,27 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         super().on_message(message)
         if not self._ready_to_trade or self._state_machine.state != States.RUNNING:
             return
-        now = monotonic()
-        if now >= getattr(self, "_next_recovery_check", now + 1):
-            self._next_recovery_check = now + 30
-            self._recover_uncertain_orders()
-        if message.channel == "executions":
-            self._reconcile_confirmed_sells()
+        try:
+            now = monotonic()
+            due = now >= getattr(self, "_next_recovery_check", now + 1)
+            if due:
+                self._next_recovery_check = now + 30
+                self._recover_uncertain_orders()
+                self._reconcile_confirmed_sells()
+            if message.channel == "executions":
+                self._process_followup_buys()
+                return
+            if message.channel != "ticker" or message.ticker_data.symbol != self._rest_api.ws_symbol:
+                return
+            price = Decimal(str(message.ticker_data.last))
+            if not price.is_finite() or price <= 0:
+                LOG.warning("Ignoring invalid trailing ticker price")
+                return
+            for position, _ in self._trailing_repository.list_positions():
+                if position.sell.phase is SellPhase.WATCHING:
+                    self._trailing_service.arm_native_sell(position.trailing.buy_txid, price)
+            self._submit_triggered_sells()
             self._process_followup_buys()
-            return
-        if message.channel != "ticker" or message.ticker_data.symbol != self._rest_api.ws_symbol:
-            return
-        price = Decimal(str(message.ticker_data.last))
-        if not price.is_finite() or price <= 0:
-            LOG.warning("Ignoring invalid trailing ticker price")
-            return
-        for position, _ in self._trailing_repository.list_positions():
-            if position.sell.phase is SellPhase.WATCHING:
-                self._trailing_service.arm_native_sell(position.trailing.buy_txid, price)
-        self._reconcile_confirmed_sells()
-        self._submit_triggered_sells()
-        self._process_followup_buys()
+        except Exception:
+            LOG.exception("Native trailing processing failed; durable orders will be reconciled on restart")
+            self._state_machine.transition_to(States.ERROR)
