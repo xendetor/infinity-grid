@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  issues: write
 jobs:
   compose-development-smoke:
     if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing'
@@ -19,12 +20,15 @@ jobs:
           persist-credentials: false
       - name: Validate Compose and build development image
         run: |
-          docker compose config --quiet
-          docker compose build infinity-grid
+          set -o pipefail
+          docker compose version 2>&1 | tee /tmp/trailing-smoke.log
+          docker compose config --quiet 2>&1 | tee -a /tmp/trailing-smoke.log
+          docker compose build --progress plain infinity-grid 2>&1 | tee -a /tmp/trailing-smoke.log
       - name: Verify CLI wiring and initialize an ephemeral PostgreSQL database
         shell: bash
         run: |
           set -euo pipefail
+          exec > >(tee -a /tmp/trailing-smoke.log) 2>&1
           docker compose up --wait postgresql
           docker compose run --rm --no-deps -T infinity-grid --help > /tmp/trailing-cli-help.txt
           grep -q 'GridHODL_DynamicTrailing' /tmp/trailing-cli-help.txt
@@ -55,6 +59,17 @@ jobs:
           finally:
               db.close()
           PY
+      - name: Publish failed smoke diagnostics
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const file = '/tmp/trailing-smoke.log';
+            const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'No Compose output.';
+            const safe = raw.slice(-8000).replace(/```/g, '');
+            const body = '### Offline Compose smoke failure\nCommit: ' + context.sha + '\n\n```text\n' + safe + '\n```';
+            await github.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: 2, body});
       - name: Clean up test containers and volumes
         if: always()
         run: docker compose down --volumes --remove-orphans
