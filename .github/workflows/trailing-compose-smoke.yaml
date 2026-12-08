@@ -2,7 +2,7 @@ name: Dynamic trailing development image and PostgreSQL
 on:
   push:
     branches: [development/dynamic-trailing]
-    paths: ['src/**', 'Dockerfile.dynamic-trailing', 'docker-compose.yaml', 'pyproject.toml', '.github/workflows/trailing-compose-smoke.yaml']
+    paths: ['src/**', 'Dockerfile.dynamic-trailing*', 'docker-compose.yaml', 'pyproject.toml', '.github/workflows/trailing-compose-smoke.yaml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,22 +21,21 @@ jobs:
       - name: Validate Compose and build development image
         run: |
           set -o pipefail
-          docker compose version 2>&1 | tee /tmp/trailing-smoke.log
-          docker compose config --quiet 2>&1 | tee -a /tmp/trailing-smoke.log
-          docker compose build --progress plain infinity-grid 2>&1 | tee -a /tmp/trailing-smoke.log
-      - name: Verify CLI wiring and initialize an ephemeral PostgreSQL database
+          docker compose config --quiet 2>&1 | tee /tmp/trailing-smoke.log
+          docker compose --progress plain build infinity-grid 2>&1 | tee -a /tmp/trailing-smoke.log
+      - name: Verify actual CLI configuration and PostgreSQL restart
         shell: bash
         run: |
           set -euo pipefail
           exec > >(tee -a /tmp/trailing-smoke.log) 2>&1
           docker compose up --wait postgresql
-          docker compose run --rm --no-deps -T infinity-grid --help > /tmp/trailing-cli-help.txt
-          grep -q 'GridHODL_DynamicTrailing' /tmp/trailing-cli-help.txt
           docker compose run --rm --no-deps -T --entrypoint python infinity-grid - <<'PY'
           import os
           from decimal import Decimal
-          from types import SimpleNamespace
-          from unittest.mock import Mock
+          from unittest.mock import AsyncMock, Mock, patch
+
+          from click.testing import CliRunner
+          from infinity_grid.core.cli import cli
           from infinity_grid.core.state_machine import StateMachine
           from infinity_grid.services.database import DBConnect
           from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
@@ -45,17 +44,37 @@ jobs:
           assert env['INFINITY_GRID_RUN_STRATEGY'] == 'GridHODL_DynamicTrailing'
           assert env['INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT'] == '4.0'
           assert env['INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT'] == '0.5'
-          db = DBConnect(SimpleNamespace(sqlite_file=None, **{
-              'db_' + key: env['INFINITY_GRID_RUN_DB_' + key.upper()]
-              for key in ('host', 'port', 'name', 'user', 'password')
-          }))
+          engine = 'infinity_grid.core.engine.BotEngine'
+          with patch(engine) as factory:
+              factory.return_value.run = AsyncMock()
+              result = CliRunner().invoke(cli, ['run'], catch_exceptions=False)
+              assert result.exit_code == 0, result.output
+              factory.return_value.run.assert_awaited_once()
+              cfg = factory.call_args.kwargs
+              assert cfg['bot_config'].strategy == 'GridHODL_DynamicTrailing'
+              assert cfg['bot_config'].profit_target_percent == 4.0
+              assert cfg['bot_config'].trailing_distance_percent == 0.5
+              with patch.dict(os.environ, {'INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT': '5.1',
+                                           'INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT': '0.7'}):
+                  result = CliRunner().invoke(cli, ['run'], catch_exceptions=False)
+                  assert result.exit_code == 0, result.output
+                  override = factory.call_args.kwargs['bot_config']
+                  assert override.profit_target_percent == 5.1
+                  assert override.trailing_distance_percent == 0.7
+          db = DBConnect(cfg['db_config'])
           try:
-              bot = GridHODLDynamicTrailingStrategy(SimpleNamespace(userref=4242), Mock(), StateMachine(), db)
+              bot = GridHODLDynamicTrailingStrategy(cfg['bot_config'], Mock(), StateMachine(), db)
               assert not bot._grid_order_writes_allowed()
               service = bot._trailing_service
               assert service.register_filled_buy('offline-buy', Decimal('50000'), Decimal('0.01'), Decimal('4'), Decimal('0.5'))
               assert service.arm_native_sell('offline-buy', Decimal('52000'))
-              assert bot._trailing_repository.get('offline-buy')[0].trailing.armed
+          finally:
+              db.close()
+          db = DBConnect(cfg['db_config'])
+          try:
+              restarted = GridHODLDynamicTrailingStrategy(cfg['bot_config'], Mock(), StateMachine(), db)
+              assert restarted._trailing_repository.get('offline-buy')[0].trailing.armed
+              assert not restarted._grid_order_writes_allowed()
           finally:
               db.close()
           PY
