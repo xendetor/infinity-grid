@@ -1,0 +1,64 @@
+name: Guarded native trailing event integration
+on:
+  push:
+    branches: [development/dynamic-trailing]
+    paths: [.github/workflows/trailing-one-shot-event-integration.yaml]
+permissions:
+  contents: write
+jobs:
+  integrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development/dynamic-trailing
+      - name: Apply narrowly scoped strategy-only event routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import ast
+          p = Path('src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py')
+          source = p.read_text()
+          marker = '    def handle_filled_order_event(self, txid):\n'
+          assert source.count(marker) == 1
+          addition = '''    def _is_native_sell_txid(self, txid):
+              return any(
+                  position.sell.exchange_txid == txid
+                  for position, _ in self._trailing_repository.list_positions()
+              )
+
+          def _assign_order_by_txid(self, txid):
+              # Native trailing sells are persisted separately from GridHODL limit orders.
+              if self._is_native_sell_txid(txid):
+                  self._reconcile_confirmed_sells()
+                  return
+              return super()._assign_order_by_txid(txid)
+
+          def _handle_cancel_order(self, txid):
+              # Never cancel a native Kraken trailing sell a second time.
+              if self._is_native_sell_txid(txid):
+                  self._reconcile_confirmed_sells()
+                  return
+              return super()._handle_cancel_order(txid)
+
+          '''
+          # Dedent only the method-body continuation inserted from the literal.
+          addition = addition.replace('\n              ', '\n        ').replace('\n          def ', '\n    def ')
+          updated = source.replace(marker, addition + marker, 1)
+          ast.parse(updated)
+          p.write_text(updated)
+          PY
+          python -m compileall -q src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
+          git diff --check
+          test "$(git diff --name-only)" = 'src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py'
+          git diff -- src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
+      - name: Commit integration
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
+          git commit -m 'fix(trailing): route native sell events outside legacy GridHODL order handling'
+          git push origin HEAD:refs/heads/development/dynamic-trailing
