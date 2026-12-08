@@ -309,7 +309,7 @@ class IExchangeRESTService(ABC):
     @abstractmethod
     def get_system_status(self: Self) -> str:
         """
-        Get the exchange status.
+        Get the current system status of the exchange.
 
         Must return ``"online"`` to succeed.
         """
