@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -21,7 +21,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 5b823df452f7ddac790c6a80db1cf4ba94a0a0c6
+          test "$(git rev-parse HEAD^)" = 8b3b47bf3411dfb9da39eb401da3ab5bc86f3967
+          test "$(git rev-parse HEAD~2)" = 5b823df452f7ddac790c6a80db1cf4ba94a0a0c6
           python - <<'PY'
           import ast
           from pathlib import Path
@@ -49,21 +50,23 @@ jobs:
               ('            orders.append(\n                OrderInfoSchema(\n                    pair=order["descr"]["pair"],\n                    price=order["descr"]["price"],\n                    side=order["descr"]["type"],\n                    status=order["status"],\n                    txid=txid,\n                    userref=order["userref"],\n                    vol_exec=order["vol_exec"],\n                    vol=order["vol"],\n                ),\n            )',
                '            orders.append(self._parse_order(txid, order))')
           ])
-          Path('tests/test_kraken_native_trailing_order_info.py').write_text('''from infinity_grid.adapters.exchanges.kraken import KrakenExchangeRESTServiceAdapter
+          test = '''from infinity_grid.adapters.exchanges.kraken import KrakenExchangeRESTServiceAdapter
 
 
-def test_kraken_native_stop_uses_executed_price_not_relative_description():
-    parse = KrakenExchangeRESTServiceAdapter._parse_order
-    order = {
-        "descr": {"ordertype": "trailing-stop", "pair": "XBTEUR", "price": "+0.5%", "type": "sell"},
-        "price": "0", "status": "open", "userref": 42, "vol": "0.01", "vol_exec": "0",
-    }
-    assert parse("sell-1", order).price == 0
-    order.update(price="53720", status="closed", vol_exec="0.01")
-    assert parse("sell-1", order).price == 53720
-    order["descr"].update(ordertype="limit", price="51000")
-    assert parse("sell-1", order).price == 51000
-''', encoding='utf-8')
+          def test_kraken_native_stop_uses_executed_price_not_relative_description():
+              parse = KrakenExchangeRESTServiceAdapter._parse_order
+              order = {
+                  "descr": {"ordertype": "trailing-stop", "pair": "XBTEUR", "price": "+0.5%", "type": "sell"},
+                  "price": "0", "status": "open", "userref": 42, "vol": "0.01", "vol_exec": "0",
+              }
+              assert parse("sell-1", order).price == 0
+              order.update(price="53720", status="closed", vol_exec="0.01")
+              assert parse("sell-1", order).price == 53720
+              order["descr"].update(ordertype="limit", price="51000")
+              assert parse("sell-1", order).price == 51000
+          '''
+          ast.parse(test)
+          Path('tests/test_kraken_native_trailing_order_info.py').write_text(test, encoding='utf-8')
           PY
           git diff --check
       - name: Verify offline regression before publishing
