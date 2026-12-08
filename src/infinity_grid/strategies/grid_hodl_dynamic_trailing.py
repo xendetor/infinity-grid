@@ -137,12 +137,17 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             elif volume < intent.requested_volume:
                 self._trailing_service.reconcile_fill(intent.buy_txid, volume)
 
+    def _is_native_sell_txid(self, txid):
+        return any(
+            position.sell.exchange_txid == txid
+            for position, _ in self._trailing_repository.list_positions()
+        )
+
     def handle_filled_order_event(self, txid):
-        for position, _ in self._trailing_repository.list_positions():
-            if position.sell.exchange_txid == txid:
-                self._reconcile_confirmed_sells()
-                self._process_followup_buys()
-                return
+        if self._is_native_sell_txid(txid):
+            self._reconcile_confirmed_sells()
+            self._process_followup_buys()
+            return
         order = self._rest_api.get_order_with_retry(txid=txid)
         if (order is not None and order.side == self._exchange_domain.SELL
                 and order.pair == self._rest_api.rest_altname
