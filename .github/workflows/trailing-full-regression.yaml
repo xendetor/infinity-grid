@@ -12,11 +12,6 @@ jobs:
   full-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      KRAKEN_API_KEY: ''
-      KRAKEN_API_SECRET: ''
-      INFINITY_GRID_API_PUBLIC_KEY: ''
-      INFINITY_GRID_API_SECRET_KEY: ''
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +26,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          unset KRAKEN_API_KEY KRAKEN_API_SECRET INFINITY_GRID_API_PUBLIC_KEY INFINITY_GRID_API_SECRET_KEY
           python -m pytest -q -ra --tb=short --maxfail=10 tests/ 2>&1 | tee full-regression-results.txt
       - name: Publish diagnostics to issue 2
         if: ${{ failure() && github.event_name == 'push' && github.ref == 'refs/heads/development/dynamic-trailing' && github.repository == 'xendetor/infinity-grid' }}
