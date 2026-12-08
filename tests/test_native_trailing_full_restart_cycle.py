@@ -1,5 +1,7 @@
 """Restart the real strategy and DB twice; only the Kraken boundary is fake."""
+import os
 from decimal import Decimal
+from secrets import randbelow
 from types import SimpleNamespace
 from unittest.mock import Mock, create_autospec
 
@@ -15,25 +17,47 @@ from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicT
 from infinity_grid.strategies.trailing_execution import SellPhase
 
 
+@pytest.fixture
+def restart_db_config(tmp_path):
+    if os.environ.get('TRAILING_RESTART_TEST_BACKEND') != 'postgresql':
+        return SimpleNamespace(sqlite_file=str(tmp_path / 'cycle.sqlite')), 'sqlite'
+    # The Compose CI job uses a dedicated disposable project and database volume.
+    return SimpleNamespace(
+        sqlite_file=None,
+        db_host=os.environ['INFINITY_GRID_RUN_DB_HOST'],
+        db_port=int(os.environ['INFINITY_GRID_RUN_DB_PORT']),
+        db_name=os.environ['INFINITY_GRID_RUN_DB_NAME'],
+        db_user=os.environ['INFINITY_GRID_RUN_DB_USER'],
+        db_password=os.environ['INFINITY_GRID_RUN_DB_PASSWORD'],
+    ), 'postgresql'
+
+
 @pytest.mark.parametrize('lose_followup_ack', [True, False])
-def test_full_restart_cycle(tmp_path, lose_followup_ack):
+def test_full_restart_cycle(restart_db_config, lose_followup_ack, request):
+    db_config, backend = restart_db_config
+    userref = 1 + randbelow(2**30)
+    buy_txid, sell_txid, followup_txid = (
+        f'{label}-{userref}' for label in ('first-buy', 'native-sell', 'followup-buy')
+    )
     cfg = SimpleNamespace(
-        userref=42, dry_run=False, profit_target_percent=4.0,
+        userref=userref, dry_run=False, profit_target_percent=4.0,
         trailing_distance_percent=0.5, max_investment=1500, interval=0.02,
         amount_per_grid=20, n_open_buy_orders=3, base_currency='BTC', quote_currency='EUR',
     )
     orders = {
-        'first-buy': OrderInfoSchema(txid='first-buy', pair='XBTEUR', side='buy',
-                                     status='closed', userref=42, vol=0.01,
-                                     vol_exec=0.01, price=50000, ordertype='limit'),
+        buy_txid: OrderInfoSchema(txid=buy_txid, pair='XBTEUR', side='buy',
+                                  status='closed', userref=userref, vol=0.01,
+                                  vol_exec=0.01, price=50000, ordertype='limit'),
     }
     exchange = Mock(spec=KrakenExchangeRESTServiceAdapter)
     exchange.rest_altname = 'XBTEUR'
     exchange.rest_symbol = 'XBT/EUR'
     exchange.get_open_orders.return_value = []
     exchange.get_order_with_retry.side_effect = lambda *, txid, **_: orders[txid]
+    visible = set()
     exchange.find_order_by_client_id.side_effect = lambda ref: next(
-        (order for order in orders.values() if order.client_order_id == ref), None,
+        (order for txid, order in orders.items()
+         if txid in visible and order.client_order_id == ref), None,
     )
     exchange.get_asset_pair_info.return_value = SimpleNamespace(lot_decimals=8, ordermin='0.0001')
     exchange.get_pair_balance.return_value = SimpleNamespace(base_available=0.01, quote_available=1000)
@@ -43,7 +67,7 @@ def test_full_restart_cycle(tmp_path, lose_followup_ack):
 
     def accept_then_maybe_timeout(**params):
         side = params['side']
-        txid = 'native-sell' if side == 'sell' else 'followup-buy'
+        txid = sell_txid if side == 'sell' else followup_txid
         assert txid not in orders, 'duplicate order submission'
         assert params['userref'] is None
         if side == 'sell':
@@ -60,7 +84,9 @@ def test_full_restart_cycle(tmp_path, lose_followup_ack):
     exchange.create_order.side_effect = accept_then_maybe_timeout
 
     def start():
-        db = DBConnect(SimpleNamespace(sqlite_file=str(tmp_path / 'cycle.sqlite')))
+        db = DBConnect(db_config)
+        request.addfinalizer(db.close)
+        assert db.engine.dialect.name == backend
         bot = GridHODLDynamicTrailingStrategy(cfg, Mock(), StateMachine(States.RUNNING), db)
         bot._rest_api = exchange
         bot._exchange_domain = KrakenExchangeRESTServiceAdapter.get_exchange_domain(exchange)
@@ -74,46 +100,59 @@ def test_full_restart_cycle(tmp_path, lose_followup_ack):
         return db, bot
 
     db, bot = start()
-    bot._orderbook_table.add(orders['first-buy'])
-    bot.handle_filled_order_event('first-buy')
-    assert bot._trailing_repository.get('first-buy')[0].sell.phase is SellPhase.WATCHING
-    assert not bot._trailing_service.arm_native_sell('first-buy', Decimal('51999.99'))
-    assert bot._trailing_service.arm_native_sell('first-buy', Decimal('52000'))
+    bot._orderbook_table.add(orders[buy_txid])
+    bot.handle_filled_order_event(buy_txid)
+    assert bot._trailing_repository.get(buy_txid)[0].sell.phase is SellPhase.WATCHING
+    assert not bot._trailing_service.arm_native_sell(buy_txid, Decimal('51999.99'))
+    assert bot._trailing_service.arm_native_sell(buy_txid, Decimal('52000'))
     with pytest.raises(TimeoutError):
         bot._submit_triggered_sells()
-    assert bot._trailing_repository.get('first-buy')[0].sell.phase is SellPhase.UNKNOWN
+    assert bot._trailing_repository.get(buy_txid)[0].sell.phase is SellPhase.UNKNOWN
     db.close()
 
-    orders['native-sell'] = orders['native-sell'].model_copy(update={'price': 53720, 'vol_exec': 0.004})
+    orders[sell_txid] = orders[sell_txid].model_copy(update={'price': 53720, 'vol_exec': 0.004})
     db, bot = start()
     bot._recover_before_grid_sync()
-    assert bot._trailing_repository.get('first-buy')[0].sell.phase is SellPhase.PARTIALLY_FILLED
+    bot._submit_triggered_sells()
+    bot._process_followup_buys()
+    assert bot._trailing_repository.get(buy_txid)[0].sell.phase is SellPhase.UNKNOWN
+    assert exchange.create_order.call_count == 1
+    visible.add(sell_txid)
+    bot._recover_before_grid_sync()
+    assert bot._trailing_repository.get(buy_txid)[0].sell.phase is SellPhase.PARTIALLY_FILLED
     assert bot._orderbook_table.count(filters={'side': 'sell'}) == 0
     bot._process_followup_buys()
     assert exchange.create_order.call_count == 1
-    orders['native-sell'] = orders['native-sell'].model_copy(update={'status': 'closed', 'vol_exec': 0.01})
+    orders[sell_txid] = orders[sell_txid].model_copy(update={'status': 'closed', 'vol_exec': 0.01})
     if lose_followup_ack:
         with pytest.raises(TimeoutError):
-            bot.handle_filled_order_event('native-sell')
-        assert bot._followup_buys.get('native-sell')['phase'] == 'uncertain'
+            bot.handle_filled_order_event(sell_txid)
+        assert bot._followup_buys.get(sell_txid)['phase'] == 'uncertain'
     else:
-        bot.handle_filled_order_event('native-sell')
-        assert bot._followup_buys.get('native-sell')['phase'] == 'submitted'
+        bot.handle_filled_order_event(sell_txid)
+        assert bot._followup_buys.get(sell_txid)['phase'] == 'submitted'
     db.close()
 
     db, bot = start()
+    if lose_followup_ack:
+        bot._recover_before_grid_sync()
+        bot._process_followup_buys()
+        assert bot._followup_buys.get(sell_txid)['phase'] == 'uncertain'
+        assert bot._orderbook_table.count(filters={'txid': followup_txid}) == 0
+        assert exchange.create_order.call_count == 2
+    visible.add(followup_txid)
     bot._recover_before_grid_sync()
     bot._GridStrategyBase__sync_order_book()
-    assert bot._followup_buys.get('native-sell')['followup_txid'] == 'followup-buy'
-    assert bot._orderbook_table.count(filters={'txid': 'followup-buy'}) == 1
+    assert bot._followup_buys.get(sell_txid)['followup_txid'] == followup_txid
+    assert bot._orderbook_table.count(filters={'txid': followup_txid}) == 1
     bot._recover_before_grid_sync()
-    bot.handle_filled_order_event('native-sell')
+    bot.handle_filled_order_event(sell_txid)
     assert exchange.create_order.call_count == 2
-    buy = orders['followup-buy']
-    orders['followup-buy'] = buy.model_copy(update={'status': 'closed', 'vol_exec': buy.vol})
-    bot.handle_filled_order_event('followup-buy')
-    assert bot._trailing_repository.get('followup-buy')[0].sell.phase is SellPhase.WATCHING
-    assert bot._orderbook_table.count(filters={'txid': 'followup-buy'}) == 0
+    buy = orders[followup_txid]
+    orders[followup_txid] = buy.model_copy(update={'status': 'closed', 'vol_exec': buy.vol})
+    bot.handle_filled_order_event(followup_txid)
+    assert bot._trailing_repository.get(followup_txid)[0].sell.phase is SellPhase.WATCHING
+    assert bot._orderbook_table.count(filters={'txid': followup_txid}) == 0
     assert exchange.create_order.call_count == 2
     db.close()
 

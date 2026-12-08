@@ -1,0 +1,37 @@
+name: Dynamic trailing PostgreSQL restart cycle
+on:
+  push:
+    branches: [development/dynamic-trailing]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-restart-cycle:
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: trailing-cycle-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build development image and start only disposable PostgreSQL
+        run: |
+          docker compose config --quiet
+          docker compose build infinity-grid
+          docker compose up --wait postgresql
+      - name: Restart real strategy against PostgreSQL with a mocked Kraken boundary
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint sh \
+            -e TRAILING_RESTART_TEST_BACKEND=postgresql \
+            -e INFINITY_GRID_API_PUBLIC_KEY= -e INFINITY_GRID_API_SECRET_KEY= \
+            -e KRAKEN_API_KEY= -e KRAKEN_API_SECRET= \
+            -v "$PWD/tests/test_native_trailing_full_restart_cycle.py:/tmp/test_restart_cycle.py:ro" \
+            infinity-grid -eu -c '
+              python -m pip install --disable-pip-version-check --no-cache-dir --target /tmp/restart-test-deps pytest
+              PYTHONPATH=/tmp/restart-test-deps python -m pytest -vv -ra --tb=short -p no:cacheprovider /tmp/test_restart_cycle.py
+            '
+      - name: Remove disposable test database and containers
+        if: always()
+        run: docker compose down --volumes --remove-orphans
