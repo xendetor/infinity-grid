@@ -1,7 +1,7 @@
 """Durable handoff to the existing GridHODL buy-order implementation.
 
 A claimed handoff is NEVER automatically retried after a crash or ambiguous
-exchange response. Reconcile it manually against Kraken order history first.
+exchange response. Reconcile it against Kraken order history first.
 """
 from sqlalchemy import Column, Integer, MetaData, String, Table, select, update
 from sqlalchemy.exc import IntegrityError
@@ -60,6 +60,14 @@ class FollowupBuyHandoff:
             return [dict(row) for row in conn.execute(select(self.table).where(
                 self.table.c.userref == self.userref,
                 self.table.c.phase == "ready",
+            )).mappings()]
+
+    def list_uncertain(self) -> list[dict]:
+        """Return claims needing exchange reconciliation; never resubmit them."""
+        with self.engine.connect() as conn:
+            return [dict(row) for row in conn.execute(select(self.table).where(
+                self.table.c.userref == self.userref,
+                self.table.c.phase == "uncertain",
             )).mappings()]
 
     def get(self, sell_txid: str) -> dict | None:
