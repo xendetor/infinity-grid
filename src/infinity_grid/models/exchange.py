@@ -47,7 +47,8 @@ class FeeScheduleSchema(BaseModel):
 
 class OrderInfoSchema(BaseModel):
     pair: str = Field(..., min_length=1, description="Asset pair name")
-    price: float = Field(..., gt=0, description="Order price")
+    price: float = Field(..., ge=0, description="Order price")
+    ordertype: str | None = None
     side: str = Field(..., description="Order side (buy/sell)")
     status: str = Field(..., description="Order status")
     txid: str = Field(..., min_length=1, description="Transaction ID")
@@ -57,6 +58,10 @@ class OrderInfoSchema(BaseModel):
 
     @model_validator(mode="after")
     def validate_volume_relationship(self: Self) -> Self:
+        if self.price == 0 and self.ordertype != "trailing-stop":
+            raise ValueError("Only an unexecuted trailing stop can have a zero price")
+        if self.price == 0 and self.vol_exec > 0:
+            raise ValueError("Executed volume requires a positive price")
         if self.vol_exec > self.vol:
             raise ValueError(
                 f"Executed volume ({self.vol_exec}) cannot exceed total volume ({self.vol})",

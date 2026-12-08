@@ -196,9 +196,17 @@ class KrakenExchangeRESTServiceAdapter(IExchangeRESTService):
         if not (order_info := self.__user_service.get_orders_info(txid=txid).get(txid)):
             return None
 
+        return self._parse_order(txid, order_info)
+
+    @staticmethod
+    def _parse_order(txid: str, order_info: dict[str, Any]) -> OrderInfoSchema:
+        descr = order_info["descr"]
+        ordertype = descr.get("ordertype")
+        price = order_info["price"] if ordertype == "trailing-stop" else descr["price"]
         return OrderInfoSchema(
-            pair=order_info["descr"]["pair"],
-            price=order_info["descr"]["price"],
+            pair=descr["pair"],
+            ordertype=ordertype,
+            price=price,
             side=order_info["descr"]["type"],
             status=order_info["status"],
             txid=txid,
@@ -217,18 +225,7 @@ class KrakenExchangeRESTServiceAdapter(IExchangeRESTService):
             userref=userref,
             trades=trades,
         )["open"].items():
-            orders.append(
-                OrderInfoSchema(
-                    pair=order["descr"]["pair"],
-                    price=order["descr"]["price"],
-                    side=order["descr"]["type"],
-                    status=order["status"],
-                    txid=txid,
-                    userref=order["userref"],
-                    vol_exec=order["vol_exec"],
-                    vol=order["vol"],
-                ),
-            )
+            orders.append(self._parse_order(txid, order))
         return orders
 
     def get_order_with_retry(
