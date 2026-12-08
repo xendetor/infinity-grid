@@ -22,7 +22,7 @@ class DynamicTrailingNativeGateway:
         self.allow_live_orders = allow_live_orders
 
     def submit_armed_sell(self, buy_txid: str) -> str | None:
-        """Submit exactly once after durable activation; never retry unknowns."""
+        """Submit once after durable activation; never retry unknown submissions."""
         record = self.service.repository.get(buy_txid)
         if record is None:
             raise KeyError(buy_txid)
@@ -36,12 +36,16 @@ class DynamicTrailingNativeGateway:
         try:
             pair = self.exchange.get_asset_pair_info()
             amount = position.sell.requested_volume
+            if pair.ordermin is None:
+                raise ValueError("Kraken ordermin unavailable")
             spec = build_native_trailing_sell(
                 trail_percent=position.trailing.trail_percent,
                 volume=amount, lot_decimals=pair.lot_decimals,
                 ordermin=pair.ordermin,
             )
-            truncated = Decimal(str(self.exchange.truncate(amount, "volume")))
+            truncated = Decimal(str(self.exchange.truncate(
+                amount=amount, amount_type="volume",
+            )))
             available = Decimal(str(self.exchange.get_pair_balance().base_available))
         except (AttributeError, ValueError, TypeError, InvalidOperation) as exc:
             raise UnsafeNativeTrailingSubmission("Unverifiable Kraken constraints") from exc
