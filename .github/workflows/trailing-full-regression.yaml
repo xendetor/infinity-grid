@@ -2,7 +2,6 @@ name: Dynamic trailing full regression gate
 on:
   push:
     branches: [development/dynamic-trailing]
-    paths: ['src/**', 'tests/**', '.github/workflows/trailing-full-regression.yaml']
   pull_request:
     paths: ['src/**', 'tests/**', '.github/workflows/trailing-full-regression.yaml']
   workflow_dispatch:
@@ -13,6 +12,11 @@ jobs:
   full-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      KRAKEN_API_KEY: ''
+      KRAKEN_API_SECRET: ''
+      INFINITY_GRID_API_PUBLIC_KEY: ''
+      INFINITY_GRID_API_SECRET_KEY: ''
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,22 +29,19 @@ jobs:
       - name: Run offline full regression
         id: tests
         shell: bash
-        env:
-          KRAKEN_API_KEY: ''
-          KRAKEN_API_SECRET: ''
         run: |
           set -o pipefail
           python -m pytest -q -ra --tb=short --maxfail=10 tests/ 2>&1 | tee full-regression-results.txt
       - name: Publish diagnostics to issue 2
-        if: ${{ failure() && steps.tests.outcome == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/development/dynamic-trailing' }}
+        if: ${{ failure() && github.event_name == 'push' && github.ref == 'refs/heads/development/dynamic-trailing' && github.repository == 'xendetor/infinity-grid' }}
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const raw = fs.existsSync('full-regression-results.txt') ? fs.readFileSync('full-regression-results.txt', 'utf8') : 'No pytest output';
+            const raw = fs.existsSync('full-regression-results.txt') ? fs.readFileSync('full-regression-results.txt', 'utf8') : 'No pytest output; inspect workflow setup steps.';
             const tail = raw.split('\n').slice(-160).join('\n').slice(-15000);
-            const safe = tail.replace(/```/g, "''' ").replace(/(KRAKEN_[A-Z_]*(?:KEY|SECRET|TOKEN)\s*[=:]\s*)\S+/gi, '$1[REDACTED]');
-            const url = 'https://<scrubbed-url-domain>' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId;
+            const safe = tail.replace(/```/g, "''' ").replace(/((?:KRAKEN|INFINITY_GRID)_[A-Z_]*(?:KEY|SECRET|TOKEN)\s*[=:]\s*)\S+/gi, '$1[REDACTED]');
+            const url = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
             const body = '### Full regression failure\nCommit: ' + context.sha + '\nRun: ' + url + '\n\n```text\n' + safe + '\n```';
             await github.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: 2, body});
       - name: Upload diagnostics
