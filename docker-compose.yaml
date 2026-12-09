@@ -14,16 +14,16 @@ services:
       # Placeholder defaults allow offline CI to resolve the Compose file without secrets.
       INFINITY_GRID_API_PUBLIC_KEY: "${INFINITY_GRID_API_PUBLIC_KEY:-API Public Key}"
       INFINITY_GRID_API_SECRET_KEY: "${INFINITY_GRID_API_SECRET_KEY:-API Secret Key}"
-      INFINITY_GRID_RUN_NAME: "My First Trading Bot"
+      INFINITY_GRID_RUN_NAME: "Dynamic Trailing BTC/EUR Dry"
       INFINITY_GRID_RUN_USERREF: 1756394883
       INFINITY_GRID_RUN_BASE_CURRENCY: "BTC"
       INFINITY_GRID_RUN_QUOTE_CURRENCY: "EUR"
       INFINITY_GRID_RUN_AMOUNT_PER_GRID: 3
       INFINITY_GRID_RUN_INTERVAL: 0.02
-      INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS: 3
+      INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS: 1
       INFINITY_GRID_RUN_MAX_INVESTMENT: 10
       # Development profile: broker writes remain locked in this strategy.
-      INFINITY_GRID_RUN_STRATEGY: GridHODL_DynamicTrailing
+      INFINITY_GRID_RUN_STRATEGY: "GridHODL_DynamicTrailing"
       INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT: "4.0"
       INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT: "0.5"
       INFINITY_GRID_RUN_EXCHANGE: Kraken
@@ -34,26 +34,21 @@ services:
       INFINITY_GRID_RUN_DB_NAME: infinity_grid
       INFINITY_GRID_RUN_DB_USER: infinity_grid
       INFINITY_GRID_RUN_DB_PASSWORD: infinity_grid
+    restart: "no"
+    cpus: "0.50"
+    mem_limit: 512m
     networks:
       - infinity_grid_network
-    restart: always
     healthcheck:
       test:
         - CMD-SHELL
         - >-
           curl -fsS --max-time 5 --proto-default http 127.0.0.1:8080/status |
           grep -Eq '"state"[[:space:]]*:[[:space:]]*"RUNNING"'
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      interval: 10s
+      timeout: 5s
+      retries: 5
       start_period: 15s
-    deploy:
-      resources:
-        limits:
-          memory: 250M
-        reservations:
-          cpus: "0.2"
-          memory: 150M
   postgresql:
     image: postgres:18-bookworm
     volumes:
@@ -70,14 +65,10 @@ services:
     restart: always
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "infinity_grid", "-d", "infinity_grid"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      interval: 30s
+      timeout: 10s
+      retries: 3
       start_period: 15s
-    deploy:
-      resources:
-        reservations:
-          memory: 100M
 networks:
   infinity_grid_network:
     driver: bridge
