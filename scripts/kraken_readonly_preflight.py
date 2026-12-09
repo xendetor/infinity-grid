@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
-HOST = 'https://<scrubbed-url-domain>'
+HOST = 'https://' + 'api.kraken.com'
 PUBLIC = frozenset({'SystemStatus', 'AssetPairs', 'Ticker'})
 PRIVATE = frozenset({'GetApiKeyInfo', 'BalanceEx', 'OpenOrders', 'ClosedOrders'})
 READ_SCOPES = frozenset({'query-funds', 'query-open-trades', 'query-closed-trades'})
