@@ -1,0 +1,161 @@
+name: Apply native trailing event recovery
+on:
+  push:
+    branches: [development/dynamic-trailing]
+    paths: ['.github/workflows/apply-trailing-event-recovery.yaml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing' && github.event.head_commit.message == 'ci(trailing): apply and test the guarded native event recovery patch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Patch only the reviewed strategy blob
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 38e7727bcab1c9f9025c16d9fe3b30ff67bf0e47
+          p=src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
+          test "$(git hash-object "$p")" = f1fa9429a5d07daa591d953c8470c729e7eff688
+          python - <<'PY'
+          from pathlib import Path
+
+          p = Path('src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py')
+          text = p.read_text(encoding='utf-8')
+
+          def replace(old, new):
+              global text
+              if text.count(old) != 1:
+                  raise SystemExit(f'Expected exactly one patch anchor: {old!r}')
+              text = text.replace(old, new, 1)
+
+          replace('''    def _before_grid_maintenance(self):
+                  if not self._grid_order_writes_allowed():
+                      return False
+                  if self._followup_buys.list_uncertain():
+                      return False
+                  if any(position.sell.phase in (SellPhase.UNKNOWN, SellPhase.SUBMITTING)
+                         for position, _ in self._trailing_repository.list_positions()):
+                      return False
+                  self._process_followup_buys()
+                  return not self._followup_buys.list_uncertain()
+          ''', '''    def _has_uncertain_trailing_orders(self):
+                  return bool(self._followup_buys.list_uncertain()) or any(
+                      position.sell.phase in (SellPhase.UNKNOWN, SellPhase.SUBMITTING)
+                      for position, _ in self._trailing_repository.list_positions()
+                  )
+
+              def _before_grid_maintenance(self):
+                  if not self._grid_order_writes_allowed() or self._has_uncertain_trailing_orders():
+                      return False
+                  self._process_followup_buys()
+                  return not self._has_uncertain_trailing_orders()
+          ''')
+          replace('''        if self._followup_buys.list_uncertain():
+                      return
+                  for handoff in self._followup_buys.list_ready():''', '''        if self._has_uncertain_trailing_orders() or self._pending_txids_table.count():
+                      return
+                  for handoff in self._followup_buys.list_ready():''')
+          replace('''            if acknowledged is not None:
+                          self._followup_buys.complete(sell_txid, acknowledged.txid)
+          ''', '''            if acknowledged is not None:
+                          self._followup_buys.complete(sell_txid, acknowledged.txid)
+                      if self._followup_buys.list_uncertain() or self._pending_txids_table.count():
+                          break
+          ''')
+          replace('''    def handle_filled_order_event(self, txid):
+                  order = self._rest_api.get_order_with_retry(txid=txid)
+                  if order is not None and self._route_order_outside_grid(order):
+                      self._process_followup_buys()
+                      return
+                  super().handle_filled_order_event(txid)
+          ''', '''    def _handle_native_sell_event(self, txid):
+                  if not self._is_native_sell_txid(txid):
+                      return False
+                  # REST can lag behind WebSocket. A miss never hands this TXID to GridHODL.
+                  order = self._rest_api.get_orders_info(txid=txid)
+                  if order is not None:
+                      if order.txid != txid or not self._route_order_outside_grid(order):
+                          raise ValueError("Invalid native sell execution reference")
+                  return True
+
+              def _assign_order_by_txid(self, txid):
+                  if not self._handle_native_sell_event(txid):
+                      super()._assign_order_by_txid(txid)
+
+              def _handle_cancel_order(self, txid):
+                  if not self._handle_native_sell_event(txid):
+                      super()._handle_cancel_order(txid)
+
+              def handle_filled_order_event(self, txid):
+                  if self._handle_native_sell_event(txid):
+                      return
+                  order = self._rest_api.get_order_with_retry(txid=txid)
+                  if order is not None and self._route_order_outside_grid(order):
+                      return
+                  super().handle_filled_order_event(txid)
+          ''')
+          replace('''            if message.channel == "executions":
+                          self._process_followup_buys()''', '''            if message.channel == "executions":
+                          if message.type == "update":
+                              for txid in dict.fromkeys(
+                                  event.order_id for event in message.executions
+                                  if event.exec_type == "trade"
+                              ):
+                                  self._handle_native_sell_event(txid)
+                          self._process_followup_buys()''')
+          compile(text, str(p), 'exec')
+          p.write_text(text, encoding='utf-8')
+          PY
+          git diff --check
+          test "$(git diff --name-only)" = "$p"
+          git diff -- "$p"
+      - name: Install offline test dependencies
+        run: python -m pip install -e '.[kraken]' pytest pytest-asyncio pytest-timeout
+      - name: Test native event routing and full offline regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset KRAKEN_API_KEY KRAKEN_API_SECRET INFINITY_GRID_API_PUBLIC_KEY INFINITY_GRID_API_SECRET_KEY
+          python - <<'PY'
+          from unittest.mock import Mock, patch
+          from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
+          from infinity_grid.strategies.grid_base import GridStrategyBase
+
+          strategy = object.__new__(GridHODLDynamicTrailingStrategy)
+          strategy._rest_api = Mock()
+          strategy._is_native_sell_txid = lambda txid: txid == 'native'
+          strategy._route_order_outside_grid = Mock(return_value=True)
+          for handler in ('_assign_order_by_txid', '_handle_cancel_order', 'handle_filled_order_event'):
+              with patch.object(GridStrategyBase, handler) as legacy:
+                  strategy._rest_api.get_orders_info.return_value = None
+                  getattr(strategy, handler)('native')
+                  legacy.assert_not_called()
+                  strategy._rest_api.get_orders_info.return_value = Mock(txid='native')
+                  getattr(strategy, handler)('native')
+                  legacy.assert_not_called()
+                  strategy._route_order_outside_grid.assert_called_with(strategy._rest_api.get_orders_info.return_value)
+          strategy._rest_api.create_order.assert_not_called()
+          strategy._rest_api.cancel_order.assert_not_called()
+          PY
+          python -m pytest -q -ra --tb=short tests/
+      - name: Commit only after tests pass
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
+          git commit -m 'fix(trailing): isolate native executions and block unsafe follow-up buys'
+          gh auth setup-git
+          git push origin HEAD:refs/heads/development/dynamic-trailing
