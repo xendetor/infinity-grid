@@ -4,158 +4,114 @@ on:
     branches: [development/dynamic-trailing]
     paths: ['.github/workflows/apply-trailing-event-recovery.yaml']
 permissions:
-  contents: write
+  contents: read
 jobs:
   apply:
-    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing' && github.event.head_commit.message == 'ci(trailing): apply and test the guarded native event recovery patch'
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing' && github.event.head_commit.message == 'ci(trailing): validate native fill routing against PostgreSQL'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: trailing-event-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Patch only the reviewed strategy blob
+      - name: Apply guarded fill-routing change and extend restart cycle
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 38e7727bcab1c9f9025c16d9fe3b30ff67bf0e47
-          p=src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
-          test "$(git hash-object "$p")" = f1fa9429a5d07daa591d953c8470c729e7eff688
+          test "$(git rev-parse HEAD^)" = ffc353414608d0735c062fda6b2dc109da5236ce
+          strategy=src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
+          testfile=tests/test_native_trailing_full_restart_cycle.py
+          test "$(git hash-object "$strategy")" = f1fa9429a5d07daa591d953c8470c729e7eff688
+          test "$(git hash-object "$testfile")" = f5a8e2d2e2b87fec63767c06034f3fe272c01052
           python - <<'PY'
           from pathlib import Path
 
-          p = Path('src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py')
-          text = p.read_text(encoding='utf-8')
+          def update(path, edits):
+              p = Path(path)
+              text = p.read_text(encoding='utf-8')
+              for old, new in edits:
+                  if text.count(old) != 1:
+                      raise SystemExit(f'Unexpected patch anchor in {p}: {old!r}')
+                  text = text.replace(old, new, 1)
+              compile(text, str(p), 'exec')
+              p.write_text(text, encoding='utf-8')
 
-          def replace(old, new):
-              global text
-              if text.count(old) != 1:
-                  raise SystemExit(f'Expected exactly one patch anchor: {old!r}')
-              text = text.replace(old, new, 1)
-
-          replace('''    def _before_grid_maintenance(self):
-                  if not self._grid_order_writes_allowed():
-                      return False
-                  if self._followup_buys.list_uncertain():
-                      return False
-                  if any(position.sell.phase in (SellPhase.UNKNOWN, SellPhase.SUBMITTING)
-                         for position, _ in self._trailing_repository.list_positions()):
-                      return False
-                  self._process_followup_buys()
-                  return not self._followup_buys.list_uncertain()
-          ''', '''    def _has_uncertain_trailing_orders(self):
-                  return bool(self._followup_buys.list_uncertain()) or any(
-                      position.sell.phase in (SellPhase.UNKNOWN, SellPhase.SUBMITTING)
-                      for position, _ in self._trailing_repository.list_positions()
-                  )
-
-              def _before_grid_maintenance(self):
-                  if not self._grid_order_writes_allowed() or self._has_uncertain_trailing_orders():
-                      return False
-                  self._process_followup_buys()
-                  return not self._has_uncertain_trailing_orders()
-          ''')
-          replace('''        if self._followup_buys.list_uncertain():
-                      return
-                  for handoff in self._followup_buys.list_ready():''', '''        if self._has_uncertain_trailing_orders() or self._pending_txids_table.count():
-                      return
-                  for handoff in self._followup_buys.list_ready():''')
-          replace('''            if acknowledged is not None:
-                          self._followup_buys.complete(sell_txid, acknowledged.txid)
-          ''', '''            if acknowledged is not None:
-                          self._followup_buys.complete(sell_txid, acknowledged.txid)
-                      if self._followup_buys.list_uncertain() or self._pending_txids_table.count():
-                          break
-          ''')
-          replace('''    def handle_filled_order_event(self, txid):
-                  order = self._rest_api.get_order_with_retry(txid=txid)
-                  if order is not None and self._route_order_outside_grid(order):
-                      self._process_followup_buys()
-                      return
-                  super().handle_filled_order_event(txid)
-          ''', '''    def _handle_native_sell_event(self, txid):
-                  if not self._is_native_sell_txid(txid):
-                      return False
-                  # REST can lag behind WebSocket. A miss never hands this TXID to GridHODL.
-                  order = self._rest_api.get_orders_info(txid=txid)
-                  if order is not None:
-                      if order.txid != txid or not self._route_order_outside_grid(order):
-                          raise ValueError("Invalid native sell execution reference")
-                  return True
-
-              def _assign_order_by_txid(self, txid):
-                  if not self._handle_native_sell_event(txid):
-                      super()._assign_order_by_txid(txid)
-
-              def _handle_cancel_order(self, txid):
-                  if not self._handle_native_sell_event(txid):
-                      super()._handle_cancel_order(txid)
-
-              def handle_filled_order_event(self, txid):
-                  if self._handle_native_sell_event(txid):
-                      return
-                  order = self._rest_api.get_order_with_retry(txid=txid)
-                  if order is not None and self._route_order_outside_grid(order):
-                      return
-                  super().handle_filled_order_event(txid)
-          ''')
-          replace('''            if message.channel == "executions":
-                          self._process_followup_buys()''', '''            if message.channel == "executions":
-                          if message.type == "update":
-                              for txid in dict.fromkeys(
-                                  event.order_id for event in message.executions
-                                  if event.exec_type == "trade"
-                              ):
-                                  self._handle_native_sell_event(txid)
-                          self._process_followup_buys()''')
-          compile(text, str(p), 'exec')
-          p.write_text(text, encoding='utf-8')
+          update('src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py', [(
+              '        order = self._rest_api.get_order_with_retry(txid=txid)\n'
+              '        if order is not None and self._route_order_outside_grid(order):\n',
+              '        native = self._is_native_sell_txid(txid)\n'
+              '        order = self._rest_api.get_order_with_retry(txid=txid)\n'
+              '        if native:\n'
+              '            # A delayed REST result must never send a native sell to GridHODL.\n'
+              '            if order is None:\n'
+              '                return\n'
+              '            if order.txid != txid or not self._route_order_outside_grid(order):\n'
+              '                raise ValueError("Invalid native sell execution reference")\n'
+              '            self._process_followup_buys()\n'
+              '            return\n'
+              '        if order is not None and self._route_order_outside_grid(order):\n',
+          )])
+          update('tests/test_native_trailing_full_restart_cycle.py', [
+              ('from unittest.mock import Mock, create_autospec',
+               'from unittest.mock import Mock, create_autospec, patch'),
+              ("    orders[sell_txid] = orders[sell_txid].model_copy(update={'status': 'closed', 'vol_exec': 0.01})\n",
+               '    # Simulate a fill notification before REST can return the order.\n'
+               '    with patch.object(GridHODLDynamicTrailingStrategy.__bases__[0],\n'
+               '                      "handle_filled_order_event") as legacy:\n'
+               '        lookup = exchange.get_order_with_retry.side_effect\n'
+               '        exchange.get_order_with_retry.side_effect = lambda **_: None\n'
+               '        try:\n'
+               '            bot.handle_filled_order_event(sell_txid)\n'
+               '        finally:\n'
+               '            exchange.get_order_with_retry.side_effect = lookup\n'
+               '        legacy.assert_not_called()\n'
+               '    assert bot._trailing_repository.get(buy_txid)[0].sell.phase is SellPhase.PARTIALLY_FILLED\n'
+               '    assert exchange.create_order.call_count == 1\n'
+               "    orders[sell_txid] = orders[sell_txid].model_copy(update={'status': 'closed', 'vol_exec': 0.01})\n"),
+          ])
           PY
           git diff --check
-          test "$(git diff --name-only)" = "$p"
-          git diff -- "$p"
-      - name: Install offline test dependencies
-        run: python -m pip install -e '.[kraken]' pytest pytest-asyncio pytest-timeout
-      - name: Test native event routing and full offline regression
-        shell: bash
+          git diff -- "$strategy" "$testfile"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Full regression without exchange credentials
         run: |
-          set -euo pipefail
           unset KRAKEN_API_KEY KRAKEN_API_SECRET INFINITY_GRID_API_PUBLIC_KEY INFINITY_GRID_API_SECRET_KEY
-          python - <<'PY'
-          from unittest.mock import Mock, patch
-          from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
-          from infinity_grid.strategies.grid_base import GridStrategyBase
-
-          strategy = object.__new__(GridHODLDynamicTrailingStrategy)
-          strategy._rest_api = Mock()
-          strategy._is_native_sell_txid = lambda txid: txid == 'native'
-          strategy._route_order_outside_grid = Mock(return_value=True)
-          for handler in ('_assign_order_by_txid', '_handle_cancel_order', 'handle_filled_order_event'):
-              with patch.object(GridStrategyBase, handler) as legacy:
-                  strategy._rest_api.get_orders_info.return_value = None
-                  getattr(strategy, handler)('native')
-                  legacy.assert_not_called()
-                  strategy._rest_api.get_orders_info.return_value = Mock(txid='native')
-                  getattr(strategy, handler)('native')
-                  legacy.assert_not_called()
-                  strategy._route_order_outside_grid.assert_called_with(strategy._rest_api.get_orders_info.return_value)
-          strategy._rest_api.create_order.assert_not_called()
-          strategy._rest_api.cancel_order.assert_not_called()
-          PY
+          python -m pip install -e '.[kraken]' pytest pytest-asyncio pytest-timeout
           python -m pytest -q -ra --tb=short tests/
-      - name: Commit only after tests pass
-        shell: bash
+      - name: Build development image and start disposable PostgreSQL
+        run: |
+          docker compose config --quiet
+          docker compose build infinity-grid
+          docker compose up --wait postgresql
+      - name: Run patched restart cycle against PostgreSQL with mocked Kraken
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint sh \
+            -e TRAILING_RESTART_TEST_BACKEND=postgresql \
+            -e INFINITY_GRID_API_PUBLIC_KEY= -e INFINITY_GRID_API_SECRET_KEY= \
+            -e KRAKEN_API_KEY= -e KRAKEN_API_SECRET= \
+            -v "$PWD/tests/test_native_trailing_full_restart_cycle.py:/tmp/test_restart_cycle.py:ro" \
+            infinity-grid -eu -c '
+              python -m pip install --disable-pip-version-check --no-cache-dir --target /tmp/restart-test-deps pytest
+              PYTHONPATH=/tmp/restart-test-deps python -m pytest -vv -ra --tb=short -p no:cacheprovider /tmp/test_restart_cycle.py
+            '
+      - name: Remove disposable CI containers and volume
+        if: always()
+        run: docker compose down --volumes --remove-orphans
+      - name: Publish only the tested strategy and test changes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py
-          git commit -m 'fix(trailing): isolate native executions and block unsafe follow-up buys'
+          git add -- src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py tests/test_native_trailing_full_restart_cycle.py
+          git commit -m 'fix(trailing): keep delayed native fills out of GridHODL routing'
           gh auth setup-git
           git push origin HEAD:refs/heads/development/dynamic-trailing
