@@ -1,0 +1,70 @@
+name: Dynamic trailing PostgreSQL restart cycle
+on:
+  push:
+    branches: [development/dynamic-trailing]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-restart-cycle:
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: trailing-cycle-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact checkout and production live lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY'
+          from pathlib import Path
+          import ast
+          # The hosted runner has Python, but PyYAML is not guaranteed to be installed.
+          # Docker Compose itself validates and interpolates YAML in the next step.
+          compose = Path('docker-compose.yaml').read_text()
+          assert 'command: ["dry-run"]' in compose
+          assert 'live)' in compose and 'exit 78' in compose
+          source = Path('src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py').read_text()
+          tree = ast.parse(source)
+          strategy = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'GridHODLDynamicTrailingStrategy')
+          submit = next(n for n in strategy.body if isinstance(n, ast.FunctionDef) and n.name == '_submit_triggered_sells')
+          gateway_calls = [n for n in ast.walk(submit) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'DynamicTrailingNativeGateway']
+          assert len(gateway_calls) == 1
+          assert any(k.arg == 'allow_live_orders' and isinstance(k.value, ast.Constant) and k.value.value is False for k in gateway_calls[0].keywords)
+          print('PASS: development Compose live mode blocked; production strategy gateway locked')
+          PY
+      - name: Build development image and start only disposable PostgreSQL
+        run: |
+          docker compose config --quiet
+          docker compose build infinity-grid
+          docker compose up --wait postgresql
+      - name: Simulate live-like order lifecycle with mocked Kraken and real PostgreSQL
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint sh \
+            -e TRAILING_RESTART_TEST_BACKEND=postgresql \
+            -e INFINITY_GRID_API_PUBLIC_KEY= -e INFINITY_GRID_API_SECRET_KEY= \
+            -e KRAKEN_API_KEY= -e KRAKEN_API_SECRET= \
+            -v "$PWD/tests/test_native_trailing_full_restart_cycle.py:/tmp/test_restart_cycle.py:ro" \
+            infinity-grid -eu -c '
+              python -m pip install --disable-pip-version-check --no-cache-dir --target /tmp/restart-test-deps pytest
+              PYTHONPATH=/tmp/restart-test-deps python -m pytest -vv -ra --tb=short -p no:cacheprovider /tmp/test_restart_cycle.py
+            '
+      - name: Record simulation scope
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo '### Offline live-like simulation passed'
+            printf 'Commit: `%s`\n' "$GITHUB_SHA"
+            echo 'Real strategy + disposable PostgreSQL; mocked Kraken order execution.'
+            echo 'Covers 4% arming, native +0.5% trailing intent, partial fills, duplicate events, lost acknowledgements, restart recovery, and one follow-up buy.'
+            echo '**No real orders were placed. Production live mode remains blocked.**'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove disposable test database and containers
+        if: always()
+        run: docker compose down --volumes --remove-orphans

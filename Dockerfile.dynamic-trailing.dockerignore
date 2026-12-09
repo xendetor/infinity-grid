@@ -1,0 +1,11 @@
+# Keep the release Dockerfile's dist-only context unchanged.
+*
+!Dockerfile.dynamic-trailing
+!pyproject.toml
+!README.md
+!LICENSE
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
+src/infinity_grid/_version.py

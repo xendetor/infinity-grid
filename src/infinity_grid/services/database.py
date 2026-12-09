@@ -2,7 +2,7 @@
 #
 # Copyright (C) 2024 Benjamin Thomas Schwertfeger
 # All rights reserved.
-# https://github.com/btschwertfeger
+# https://<scrubbed-url-domain>/btschwertfeger
 #
 
 """Module implementing the database connection and handling of interactions."""
@@ -30,7 +30,7 @@ class DBConnect:
         if config.sqlite_file:
             engine = f"sqlite:///{config.sqlite_file}"
         else:
-            engine = "postgresql://"
+            engine = "postgresql+psycopg2://"
             if config.db_user and config.db_password:
                 engine += f"{config.db_user}:{config.db_password}@"
             if config.db_host and config.db_port:

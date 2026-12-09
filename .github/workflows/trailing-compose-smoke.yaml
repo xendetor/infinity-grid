@@ -1,0 +1,147 @@
+name: Dynamic trailing development image and PostgreSQL
+on:
+  push:
+    branches: [development/dynamic-trailing]
+    paths: ['src/**', 'Dockerfile.dynamic-trailing*', 'docker-compose.yaml', 'pyproject.toml', '.github/workflows/trailing-compose-smoke.yaml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  compose-development-smoke:
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: trailing-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Compose and build development image
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker compose config --quiet 2>&1 | tee /tmp/trailing-smoke.log
+          docker compose --progress plain build infinity-grid 2>&1 | tee -a /tmp/trailing-smoke.log
+      - name: Verify the Compose mode entrypoint without broker access
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/trailing-smoke.log) 2>&1
+          probe=$(mktemp -d)
+          trap 'rm -rf "$probe"' EXIT
+          chmod 755 "$probe"
+          cat > "$probe/infinity-grid" <<'SH'
+          #!/bin/sh
+          printf 'CLI_ARG:%s\n' "$@"
+          SH
+          chmod 755 "$probe/infinity-grid"
+          cat > "$probe/offline.yaml" <<'YAML'
+          services:
+            infinity-grid:
+              networks: !reset []
+              network_mode: none
+              environment:
+                PATH: /mode-probe:/usr/local/bin:/usr/bin:/bin
+                INFINITY_GRID_API_PUBLIC_KEY: ''
+                INFINITY_GRID_API_SECRET_KEY: ''
+              volumes:
+                - type: bind
+                  source: ${MODE_PROBE_DIR:?mode probe directory required}/infinity-grid
+                  target: /mode-probe/infinity-grid
+                  read_only: true
+          YAML
+          cat > "$probe/no-mode.yaml" <<'YAML'
+          services:
+            infinity-grid:
+              command: []
+          YAML
+          export MODE_PROBE_DIR="$probe"
+          compose=(docker compose -f docker-compose.yaml -f "$probe/offline.yaml")
+          check_mode() {
+            local expected_status=$1 expected_args=$2 label=$3 status=0 output actual_args
+            shift 3
+            output=$("$@" 2>&1) || status=$?
+            printf '%s: exit %s (expected %s)\n%s\n' "$label" "$status" "$expected_status" "$output"
+            test "$status" -eq "$expected_status"
+            actual_args=$(printf '%s\n' "$output" | grep '^CLI_ARG:' || true)
+            test "$actual_args" = "$expected_args"
+          }
+          dry_args=$'CLI_ARG:run\nCLI_ARG:--dry-run\nCLI_ARG:--skip-permission-check'
+          check_mode 0 "$dry_args" configured "${compose[@]}" run --rm --no-deps -T infinity-grid
+          check_mode 0 "$dry_args" explicit "${compose[@]}" run --rm --no-deps -T infinity-grid dry-run
+          check_mode 0 "$dry_args" omitted "${compose[@]}" -f "$probe/no-mode.yaml" run --rm --no-deps -T infinity-grid
+          check_mode 78 '' live "${compose[@]}" run --rm --no-deps -T infinity-grid live
+          check_mode 64 '' empty "${compose[@]}" run --rm --no-deps -T infinity-grid ''
+          check_mode 64 '' invalid "${compose[@]}" run --rm --no-deps -T infinity-grid invalid
+          check_mode 64 '' extra "${compose[@]}" run --rm --no-deps -T infinity-grid dry-run extra
+      - name: Verify actual CLI configuration and PostgreSQL restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/trailing-smoke.log) 2>&1
+          docker compose up --wait postgresql
+          docker compose run --rm --no-deps -T --entrypoint python infinity-grid - <<'PY'
+          import os
+          from decimal import Decimal
+          from unittest.mock import AsyncMock, Mock, patch
+
+          from click.testing import CliRunner
+          from infinity_grid.core.cli import cli
+          from infinity_grid.core.state_machine import StateMachine
+          from infinity_grid.services.database import DBConnect
+          from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
+
+          env = os.environ
+          assert env['INFINITY_GRID_RUN_STRATEGY'] == 'GridHODL_DynamicTrailing'
+          assert env['INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT'] == '4.0'
+          assert env['INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT'] == '0.5'
+          engine = 'infinity_grid.core.engine.BotEngine'
+          with patch(engine) as factory:
+              factory.return_value.run = AsyncMock()
+              result = CliRunner().invoke(cli, ['run'], catch_exceptions=False)
+              assert result.exit_code == 0, result.output
+              factory.return_value.run.assert_awaited_once()
+              cfg = factory.call_args.kwargs
+              assert cfg['bot_config'].strategy == 'GridHODL_DynamicTrailing'
+              assert cfg['bot_config'].profit_target_percent == 4.0
+              assert cfg['bot_config'].trailing_distance_percent == 0.5
+              with patch.dict(os.environ, {'INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT': '5.1',
+                                           'INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT': '0.7'}):
+                  result = CliRunner().invoke(cli, ['run'], catch_exceptions=False)
+                  assert result.exit_code == 0, result.output
+                  override = factory.call_args.kwargs['bot_config']
+                  assert override.profit_target_percent == 5.1
+                  assert override.trailing_distance_percent == 0.7
+          db = DBConnect(cfg['db_config'])
+          try:
+              bot = GridHODLDynamicTrailingStrategy(cfg['bot_config'], Mock(), StateMachine(), db)
+              assert not bot._grid_order_writes_allowed()
+              service = bot._trailing_service
+              assert service.register_filled_buy('offline-buy', Decimal('50000'), Decimal('0.01'), Decimal('4'), Decimal('0.5'))
+              assert service.arm_native_sell('offline-buy', Decimal('52000'))
+          finally:
+              db.close()
+          db = DBConnect(cfg['db_config'])
+          try:
+              restarted = GridHODLDynamicTrailingStrategy(cfg['bot_config'], Mock(), StateMachine(), db)
+              assert restarted._trailing_repository.get('offline-buy')[0].trailing.armed
+              assert not restarted._grid_order_writes_allowed()
+          finally:
+              db.close()
+          PY
+      - name: Publish failed smoke diagnostics
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const file = '/tmp/trailing-smoke.log';
+            const raw = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'No Compose output.';
+            const safe = raw.slice(-8000).replace(/```/g, '');
+            const body = '### Offline Compose smoke failure\nCommit: ' + context.sha + '\n\n```text\n' + safe + '\n```';
+            await github.rest.issues.createComment({owner: context.repo.owner, repo: context.repo.repo, issue_number: 2, body});
+      - name: Clean up test containers and volumes
+        if: always()
+        run: docker compose down --volumes --remove-orphans

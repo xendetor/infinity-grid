@@ -1,0 +1,60 @@
+name: Validate trailing Copilot agent workflow
+
+on:
+  push:
+    branches:
+      - development/dynamic-trailing
+    paths:
+      - '.github/workflows/trailing-ai-diagnosis.md'
+      - '.github/workflows/trailing-ai-compile.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile-agent:
+    if: github.ref == 'refs/heads/development/dynamic-trailing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          persist-credentials: true
+      - name: Install GitHub Agentic Workflows compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh extension install github/gh-aw
+      - name: Compile read-only agent workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh aw compile trailing-ai-diagnosis
+      - name: Upload compiled workflow for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: trailing-ai-compiled-${{ github.run_id }}
+          path: .github/workflows/trailing-ai-diagnosis.lock.yml
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install compiled workflow on development branch only
+        env:
+          WORKFLOW_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/development/dynamic-trailing'
+          test "$(git branch --show-current)" = 'development/dynamic-trailing'
+          if [ -z "$WORKFLOW_TOKEN" ]; then
+            echo 'COPILOT_GITHUB_TOKEN missing' >&2
+            exit 1
+          fi
+          git add -- .github/workflows/trailing-ai-diagnosis.lock.yml
+          if git diff --cached --quiet; then
+            echo 'Compiled workflow unchanged'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'ci(trailing): install compiled read-only Copilot workflow'
+          GIT_TERMINAL_PROMPT=0 git push origin HEAD:refs/heads/development/dynamic-trailing
