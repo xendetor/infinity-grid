@@ -5,7 +5,23 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.dynamic-trailing
-    command: ["--dry-run", "--skip-permission-check"]
+    # The only mode selector. Live remains intentionally blocked in this image.
+    command: ["dry-run"]
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        if [ "$$#" -gt 1 ]; then
+          printf '%s\n' 'Expected a single operating mode.' >&2
+          exit 64
+        fi
+        case "$${1-dry-run}" in
+          dry-run) exec infinity-grid run --dry-run --skip-permission-check ;;
+          live) printf '%s\n' 'Live trading is not enabled in this development image.' >&2; exit 78 ;;
+          *) printf '%s\n' 'Invalid operating mode.' >&2; exit 64 ;;
+        esac
+      - infinity-grid-mode
     depends_on:
       postgresql:
         condition: service_healthy
