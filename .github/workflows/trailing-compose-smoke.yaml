@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      COMPOSE_PROJECT_NAME: trailing-smoke
+      COMPOSE_PROJECT_NAME: trailing-smoke-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,8 +21,61 @@ jobs:
       - name: Validate Compose and build development image
         run: |
           set -o pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           docker compose config --quiet 2>&1 | tee /tmp/trailing-smoke.log
           docker compose --progress plain build infinity-grid 2>&1 | tee -a /tmp/trailing-smoke.log
+      - name: Verify the Compose mode entrypoint without broker access
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/trailing-smoke.log) 2>&1
+          probe=$(mktemp -d)
+          trap 'rm -rf "$probe"' EXIT
+          chmod 755 "$probe"
+          cat > "$probe/infinity-grid" <<'SH'
+          #!/bin/sh
+          printf 'CLI_ARG:%s\n' "$@"
+          SH
+          chmod 755 "$probe/infinity-grid"
+          cat > "$probe/offline.yaml" <<'YAML'
+          services:
+            infinity-grid:
+              networks: !reset []
+              network_mode: none
+              environment:
+                PATH: /mode-probe:/usr/local/bin:/usr/bin:/bin
+                INFINITY_GRID_API_PUBLIC_KEY: ''
+                INFINITY_GRID_API_SECRET_KEY: ''
+              volumes:
+                - type: bind
+                  source: ${MODE_PROBE_DIR:?mode probe directory required}/infinity-grid
+                  target: /mode-probe/infinity-grid
+                  read_only: true
+          YAML
+          cat > "$probe/no-mode.yaml" <<'YAML'
+          services:
+            infinity-grid:
+              command: []
+          YAML
+          export MODE_PROBE_DIR="$probe"
+          compose=(docker compose -f docker-compose.yaml -f "$probe/offline.yaml")
+          check_mode() {
+            local expected_status=$1 expected_args=$2 label=$3 status=0 output actual_args
+            shift 3
+            output=$("$@" 2>&1) || status=$?
+            printf '%s: exit %s (expected %s)\n%s\n' "$label" "$status" "$expected_status" "$output"
+            test "$status" -eq "$expected_status"
+            actual_args=$(printf '%s\n' "$output" | grep '^CLI_ARG:' || true)
+            test "$actual_args" = "$expected_args"
+          }
+          dry_args=$'CLI_ARG:run\nCLI_ARG:--dry-run\nCLI_ARG:--skip-permission-check'
+          check_mode 0 "$dry_args" configured "${compose[@]}" run --rm --no-deps -T infinity-grid
+          check_mode 0 "$dry_args" explicit "${compose[@]}" run --rm --no-deps -T infinity-grid dry-run
+          check_mode 0 "$dry_args" omitted "${compose[@]}" -f "$probe/no-mode.yaml" run --rm --no-deps -T infinity-grid
+          check_mode 78 '' live "${compose[@]}" run --rm --no-deps -T infinity-grid live
+          check_mode 64 '' empty "${compose[@]}" run --rm --no-deps -T infinity-grid ''
+          check_mode 64 '' invalid "${compose[@]}" run --rm --no-deps -T infinity-grid invalid
+          check_mode 64 '' extra "${compose[@]}" run --rm --no-deps -T infinity-grid dry-run extra
       - name: Verify actual CLI configuration and PostgreSQL restart
         shell: bash
         run: |
