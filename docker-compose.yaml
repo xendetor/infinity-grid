@@ -1,17 +1,19 @@
 # Development-only Docker Compose configuration for xendetor/infinity-grid.
-name: infinity-grid
+name: ig-dry-btc-eur
 services:
   infinity-grid:
     build:
       context: .
       dockerfile: Dockerfile.dynamic-trailing
+    command: ["--dry-run", "--skip-permission-check"]
     depends_on:
       postgresql:
         condition: service_healthy
     environment:
       TZ: Europe/Berlin
-      INFINITY_GRID_API_PUBLIC_KEY: "API Public Key"
-      INFINITY_GRID_API_SECRET_KEY: "API Secret Key"
+      # Placeholder defaults allow offline CI to resolve the Compose file without secrets.
+      INFINITY_GRID_API_PUBLIC_KEY: "${INFINITY_GRID_API_PUBLIC_KEY:-API Public Key}"
+      INFINITY_GRID_API_SECRET_KEY: "${INFINITY_GRID_API_SECRET_KEY:-API Secret Key}"
       INFINITY_GRID_RUN_NAME: "My First Trading Bot"
       INFINITY_GRID_RUN_USERREF: 1756394883
       INFINITY_GRID_RUN_BASE_CURRENCY: "BTC"
@@ -38,7 +40,9 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - 'curl -f http://<scrubbed-url-domain>/status | grep -q ''"state": "RUNNING"'' || exit 1'
+        - >-
+          curl -fsS --max-time 5 --proto-default http 127.0.0.1:8080/status |
+          grep -Eq '"state"[[:space:]]*:[[:space:]]*"RUNNING"'
       interval: 30s
       timeout: 10s
       retries: 3
@@ -65,9 +69,11 @@ services:
           - postgresql
     restart: always
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U infinity_grid"]
+      test: ["CMD", "pg_isready", "-U", "infinity_grid", "-d", "infinity_grid"]
       interval: 10s
+      timeout: 5s
       retries: 5
+      start_period: 15s
     deploy:
       resources:
         reservations:
