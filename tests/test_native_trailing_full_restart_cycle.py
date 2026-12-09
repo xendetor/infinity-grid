@@ -10,7 +10,7 @@ from kraken.spot import User
 
 from infinity_grid.adapters.exchanges.kraken import KrakenExchangeRESTServiceAdapter
 from infinity_grid.core.state_machine import StateMachine, States
-from infinity_grid.models.exchange import OrderInfoSchema
+from infinity_grid.models.exchange import ExecutionsUpdateSchema, OnMessageSchema, OrderInfoSchema
 from infinity_grid.services.database import DBConnect
 from infinity_grid.strategies.dynamic_trailing_native import DynamicTrailingNativeGateway
 from infinity_grid.strategies.grid_hodl_dynamic_trailing import GridHODLDynamicTrailingStrategy
@@ -53,6 +53,7 @@ def test_full_restart_cycle(restart_db_config, lose_followup_ack, request):
     exchange.rest_altname = 'XBTEUR'
     exchange.rest_symbol = 'XBT/EUR'
     exchange.get_open_orders.return_value = []
+    exchange.get_orders_info.side_effect = lambda *, txid: orders.get(txid)
     exchange.get_order_with_retry.side_effect = lambda *, txid, **_: orders[txid]
     visible = set()
     exchange.find_order_by_client_id.side_effect = lambda ref: next(
@@ -122,6 +123,30 @@ def test_full_restart_cycle(restart_db_config, lose_followup_ack, request):
     assert bot._trailing_repository.get(buy_txid)[0].sell.phase is SellPhase.PARTIALLY_FILLED
     assert bot._orderbook_table.count(filters={'side': 'sell'}) == 0
     bot._process_followup_buys()
+    assert exchange.create_order.call_count == 1
+    bot._ready_to_trade = True
+    bot._next_recovery_check = float('inf')
+
+    def execution(kind):
+        message = OnMessageSchema(channel='executions', type='update')
+        message.executions = [ExecutionsUpdateSchema(order_id=sell_txid, exec_type=kind)]
+        bot.on_message(message)
+        assert bot._state_machine.state == States.RUNNING
+
+    lookup = exchange.get_orders_info.side_effect
+    exchange.get_orders_info.side_effect = lambda *, txid: None
+    exchange.get_order_with_retry.reset_mock()
+    for kind in ('new', 'filled', 'canceled', 'expired'):
+        execution(kind)
+    exchange.get_order_with_retry.assert_not_called()
+    exchange.cancel_order.assert_not_called()
+    exchange.get_orders_info.side_effect = lookup
+    orders[sell_txid] = orders[sell_txid].model_copy(update={'vol_exec': 0.006})
+    execution('trade')
+    execution('trade')
+    position = bot._trailing_repository.get(buy_txid)[0]
+    assert position.sell.phase is SellPhase.PARTIALLY_FILLED
+    assert position.sell.executed_volume == Decimal('0.006')
     assert exchange.create_order.call_count == 1
     orders[sell_txid] = orders[sell_txid].model_copy(update={'status': 'closed', 'vol_exec': 0.01})
     if lose_followup_ack:

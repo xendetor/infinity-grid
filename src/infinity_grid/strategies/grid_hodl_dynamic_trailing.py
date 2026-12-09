@@ -268,7 +268,28 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._pending_txids_table.remove(order.txid)
         return True
 
+    def _handle_native_sell_event(self, txid):
+        if not self._is_native_sell_txid(txid):
+            return False
+        # REST may lag. Keep the durable position for the existing recovery pass.
+        order = self._rest_api.get_orders_info(txid=txid)
+        if order is not None:
+            if order.txid != txid or not self._route_order_outside_grid(order):
+                raise ValueError("Invalid native sell execution reference")
+        return True
+
+    def _assign_order_by_txid(self, txid):
+        if not self._handle_native_sell_event(txid):
+            super()._assign_order_by_txid(txid)
+
+    def _handle_cancel_order(self, txid):
+        if not self._handle_native_sell_event(txid):
+            super()._handle_cancel_order(txid)
+
     def handle_filled_order_event(self, txid):
+        if self._handle_native_sell_event(txid):
+            self._process_followup_buys()
+            return
         order = self._rest_api.get_order_with_retry(txid=txid)
         if order is not None and self._route_order_outside_grid(order):
             self._process_followup_buys()
@@ -287,6 +308,12 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                 self._recover_uncertain_orders()
                 self._reconcile_confirmed_sells()
             if message.channel == "executions":
+                if message.type == "update":
+                    for txid in dict.fromkeys(
+                        event.order_id for event in message.executions
+                        if event.exec_type == "trade"
+                    ):
+                        self._handle_native_sell_event(txid)
                 self._process_followup_buys()
                 return
             if message.channel != "ticker" or message.ticker_data.symbol != self._rest_api.ws_symbol:
