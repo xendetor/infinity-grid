@@ -2,7 +2,7 @@
 #
 # Copyright (C) 2025 Benjamin Thomas Schwertfeger
 # All rights reserved.
-# https://github.com/btschwertfeger
+# https://<scrubbed-url-domain>/btschwertfeger
 #
 
 """
@@ -237,7 +237,7 @@ class IExchangeRESTService(ABC):
         ordertype: str,
         side: str,
         volume: float,
-        price: float,
+        price: float | Decimal | str,
         userref: int,
         validate: bool = False,
         oflags: str | None = None,

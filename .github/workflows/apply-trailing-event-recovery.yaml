@@ -1,0 +1,56 @@
+name: Verify published native execution patch
+on:
+  push:
+    branches: [development/dynamic-trailing]
+    paths: ['.github/workflows/apply-trailing-event-recovery.yaml']
+permissions:
+  contents: read
+jobs:
+  verify-published-native-execution:
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TARGET_SHA: ced29004a1d580450e458c639853dcd52fadd2a1
+      COMPOSE_PROJECT_NAME: trailing-verify-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ced29004a1d580450e458c639853dcd52fadd2a1
+          persist-credentials: false
+      - name: Record and verify exact strategy commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          printf 'Tested checkout: `%s`\n' "$TARGET_SHA" >> "$GITHUB_STEP_SUMMARY"
+          git log -1 --format='%H %s'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Full offline regression on the published commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset KRAKEN_API_KEY KRAKEN_API_SECRET INFINITY_GRID_API_PUBLIC_KEY INFINITY_GRID_API_SECRET_KEY
+          python -m pip install -e '.[kraken]' pytest pytest-asyncio pytest-timeout
+          python -m pytest -q -ra --tb=short tests/
+      - name: Build the published commit and start disposable PostgreSQL
+        run: |
+          docker compose config --quiet
+          docker compose build infinity-grid
+          docker compose up --wait postgresql
+      - name: PostgreSQL restart cycle with simulated Kraken executions
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint sh \
+            -e TRAILING_RESTART_TEST_BACKEND=postgresql \
+            -e INFINITY_GRID_API_PUBLIC_KEY= -e INFINITY_GRID_API_SECRET_KEY= \
+            -e KRAKEN_API_KEY= -e KRAKEN_API_SECRET= \
+            -v "$PWD/tests/test_native_trailing_full_restart_cycle.py:/tmp/test_restart_cycle.py:ro" \
+            infinity-grid -eu -c '
+              python -m pip install --disable-pip-version-check --no-cache-dir --target /tmp/restart-test-deps pytest
+              PYTHONPATH=/tmp/restart-test-deps python -m pytest -vv -ra --tb=short -p no:cacheprovider /tmp/test_restart_cycle.py
+            '
+      - name: Remove disposable CI project
+        if: always()
+        run: docker compose down --volumes --remove-orphans

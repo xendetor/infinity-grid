@@ -1,0 +1,13 @@
+# Build the development checkout using the dedicated source-only context.
+FROM python:3.12-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ARG DEV_VERSION=0.0.0.dev0
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libpq-dev curl && rm -rf /var/lib/apt/lists/*
+COPY pyproject.toml README.md LICENSE ./
+COPY src/ ./src/
+RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFINITY_GRID="$DEV_VERSION" python -m pip install --no-cache-dir '.[kraken]'
+RUN useradd --system --home /app --shell /usr/sbin/nologin infinity-grid && chown -R infinity-grid:infinity-grid /app
+USER infinity-grid
+EXPOSE 8080
+ENTRYPOINT ["infinity-grid", "run"]

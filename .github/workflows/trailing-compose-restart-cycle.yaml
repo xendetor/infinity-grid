@@ -1,0 +1,80 @@
+name: Dynamic trailing PostgreSQL restart cycle
+on:
+  push:
+    branches: [development/dynamic-trailing]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-restart-cycle:
+    if: github.repository == 'xendetor/infinity-grid' && github.ref == 'refs/heads/development/dynamic-trailing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: trailing-cycle-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact checkout and live gate wiring
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY'
+          from pathlib import Path
+          import ast
+          # The hosted runner has Python, but PyYAML is not guaranteed to be installed.
+          # Docker Compose itself validates and interpolates YAML in the next step.
+          compose = Path('docker-compose.yaml').read_text()
+          assert 'command: ["dry-run"]' in compose
+          assert 'live)' in compose and 'exit 78' in compose
+          assert compose.count('export INFINITY_GRID_TRAILING_LIVE_ORDERS=enabled') == 1
+          assert compose.count('--skip-permission-check') == 1
+          gate = Path('src/infinity_grid/strategies/trailing_live_gate.py').read_text()
+          assert 'getattr(config, "dry_run", True) is False' in gate
+          assert 'LIVE_ORDERS_ENABLED_VALUE' in gate
+          source = Path('src/infinity_grid/strategies/grid_hodl_dynamic_trailing.py').read_text()
+          tree = ast.parse(source)
+          strategy = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'GridHODLDynamicTrailingStrategy')
+          gateway_calls = [n for n in ast.walk(strategy) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'DynamicTrailingNativeGateway']
+          assert len(gateway_calls) == 2
+          for call in gateway_calls:
+              values = [k.value for k in call.keywords if k.arg == 'allow_live_orders']
+              assert len(values) == 1
+              value = values[0]
+              assert isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == '_live_orders_enabled'
+          print('PASS: dry-run is default; native gateway unlocks only through the two-key live gate')
+          PY
+      - name: Build development image and start only disposable PostgreSQL
+        run: |
+          docker compose config --quiet
+          docker compose build infinity-grid
+          docker compose up --wait postgresql
+      - name: Simulate live-like order lifecycle with mocked Kraken and real PostgreSQL
+        run: |
+          docker compose run --rm --no-deps -T --entrypoint sh \
+            -e TRAILING_RESTART_TEST_BACKEND=postgresql \
+            -e INFINITY_GRID_API_PUBLIC_KEY= -e INFINITY_GRID_API_SECRET_KEY= \
+            -e KRAKEN_API_KEY= -e KRAKEN_API_SECRET= \
+            -v "$PWD/tests/test_native_trailing_full_restart_cycle.py:/tmp/test_restart_cycle.py:ro" \
+            -v "$PWD/tests/test_native_trailing_multi_position.py:/tmp/test_multi_position.py:ro" \
+            infinity-grid -eu -c '
+              python -m pip install --disable-pip-version-check --no-cache-dir --target /tmp/restart-test-deps pytest
+              PYTHONPATH=/tmp/restart-test-deps python -m pytest -vv -ra --tb=short -p no:cacheprovider /tmp/test_restart_cycle.py /tmp/test_multi_position.py
+            '
+      - name: Record simulation scope
+        if: success()
+        shell: bash
+        run: |
+          {
+            echo '### Offline live-like simulation passed'
+            printf 'Commit: `%s`\n' "$GITHUB_SHA"
+            echo 'Real strategy + disposable PostgreSQL; mocked Kraken order execution.'
+            echo 'Single position: 4% arming, native +0.5% trailing intent, partial fills, duplicate events, lost acknowledgements, restart recovery, one follow-up buy.'
+            echo 'Five positions: 5 grid buys of 10 EUR, replacement buy, 70 EUR investment guard, independent per-position arming, deferred follow-up when slots are full, restarts, grid pause on an unknown sell.'
+            echo '**No real orders were placed.**'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove disposable test database and containers
+        if: always()
+        run: docker compose down --volumes --remove-orphans
