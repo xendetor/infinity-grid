@@ -1,12 +1,14 @@
 """GridHODL native Kraken trailing with durable per-buy sell lifecycle.
 
-Native orders remain disabled until explicit live approval and integration tests.
+Native orders are submitted only when the explicit live gate is open
+(see ``trailing_live_gate``); dry-run and every unmarked process stay locked.
 """
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
 from logging import getLogger
 from time import monotonic
 
 from infinity_grid.core.state_machine import States
+from infinity_grid.exceptions import BotStateError
 from infinity_grid.infrastructure.dynamic_trailing import DynamicTrailingRepository
 from infinity_grid.models.exchange import OrderInfoSchema
 from infinity_grid.strategies.dynamic_trailing_service import DynamicTrailingService
@@ -14,6 +16,7 @@ from infinity_grid.strategies.dynamic_trailing_native import DynamicTrailingNati
 from infinity_grid.strategies.trailing_followup import FollowupBuyHandoff
 from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
+from infinity_grid.strategies.trailing_live_gate import live_orders_enabled
 from infinity_grid.strategies.trailing_order_reference import trailing_client_order_id
 
 LOG = getLogger(__name__)
@@ -93,8 +96,49 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         )
         return super()._investment + float(unsold_at_cost)
 
+    def _live_orders_enabled(self):
+        """True only for a non-dry-run config plus the Compose live marker."""
+        return live_orders_enabled(getattr(self, "_config", None))
+
+    def _ensure_trailing_market(self):
+        """Create the native gateway lazily; it is unlocked only by the live gate."""
+        if self._trailing_market is None and self._live_orders_enabled():
+            self._trailing_market = DynamicTrailingNativeGateway(
+                self._trailing_service, self._rest_api, self._config.userref,
+                allow_live_orders=self._live_orders_enabled(),
+            )
+        return self._trailing_market
+
     def _grid_order_writes_allowed(self):
-        return self._trailing_market is not None and self._trailing_market.allow_live_orders
+        market = self._ensure_trailing_market()
+        return market is not None and market.allow_live_orders
+
+    def _validate_live_order_size(self):
+        """Refuse a live start whose grid buys would fall below Kraken's minimum.
+
+        The native sell uses the executed buy volume, so a buy below ordermin
+        could never be sold again. Fail closed before any order is placed.
+        """
+        pair = self._rest_api.get_asset_pair_info()
+        if pair.ordermin is None or not self._ticker:
+            raise BotStateError("Live start refused: Kraken ordermin or ticker price unavailable")
+        ordermin = Decimal(str(pair.ordermin))
+        buy_price = Decimal(str(self._ticker)) / (Decimal(1) + Decimal(str(self._config.interval)))
+        amount = Decimal(str(self._config.amount_per_grid))
+        volume = amount / buy_price
+        required = ordermin * Decimal("1.05")
+        if volume < required:
+            needed = (required * buy_price).quantize(Decimal("0.01"), rounding=ROUND_UP)
+            raise BotStateError(
+                f"Live start refused: {amount} {self._config.quote_currency} per grid buys only "
+                f"{volume:.8f} {self._config.base_currency}, below Kraken ordermin {ordermin} (+5% margin). "
+                f"Set INFINITY_GRID_RUN_AMOUNT_PER_GRID to at least {needed}.",
+            )
+        LOG.warning(
+            "LIVE native trailing enabled: real orders on %s/%s, %s per grid, target %s%%, trail %s%%",
+            self._config.base_currency, self._config.quote_currency, amount,
+            self._config.profit_target_percent, self._config.trailing_distance_percent,
+        )
 
     def _exchange_open_grid_orders(self):
         orders = {o.txid: o for o in super()._exchange_open_grid_orders()}
@@ -112,6 +156,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         return list(orders.values())
 
     def _recover_before_grid_sync(self):
+        if self._live_orders_enabled():
+            self._validate_live_order_size()
         self._recover_uncertain_orders()
         self._reconcile_confirmed_sells()
         self._register_completed_followups()
@@ -162,7 +208,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         if self._trailing_market is None:
             self._trailing_market = DynamicTrailingNativeGateway(
                 self._trailing_service, self._rest_api, self._config.userref,
-                allow_live_orders=False,
+                allow_live_orders=self._live_orders_enabled(),
             )
         for position, _ in self._trailing_repository.list_positions():
             if position.sell.phase is SellPhase.TRIGGERED:

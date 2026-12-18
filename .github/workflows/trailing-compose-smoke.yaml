@@ -35,6 +35,7 @@ jobs:
           cat > "$probe/infinity-grid" <<'SH'
           #!/bin/sh
           printf 'CLI_ARG:%s\n' "$@"
+          printf 'LIVE_FLAG:%s\n' "${INFINITY_GRID_TRAILING_LIVE_ORDERS-unset}"
           SH
           chmod 755 "$probe/infinity-grid"
           cat > "$probe/offline.yaml" <<'YAML'
@@ -68,14 +69,25 @@ jobs:
             actual_args=$(printf '%s\n' "$output" | grep '^CLI_ARG:' || true)
             test "$actual_args" = "$expected_args"
           }
+          flag_of() {
+            "$@" 2>/dev/null | grep '^LIVE_FLAG:' || true
+          }
           dry_args=$'CLI_ARG:run\nCLI_ARG:--dry-run\nCLI_ARG:--skip-permission-check'
+          live_args=$'CLI_ARG:run'
+          real_keys=(-e INFINITY_GRID_API_PUBLIC_KEY=probe-public -e INFINITY_GRID_API_SECRET_KEY=probe-secret)
           check_mode 0 "$dry_args" configured "${compose[@]}" run --rm --no-deps -T infinity-grid
           check_mode 0 "$dry_args" explicit "${compose[@]}" run --rm --no-deps -T infinity-grid dry-run
           check_mode 0 "$dry_args" omitted "${compose[@]}" -f "$probe/no-mode.yaml" run --rm --no-deps -T infinity-grid
-          check_mode 78 '' live "${compose[@]}" run --rm --no-deps -T infinity-grid live
+          check_mode 78 '' live-without-keys "${compose[@]}" run --rm --no-deps -T infinity-grid live
+          check_mode 78 '' live-placeholder-keys "${compose[@]}" run --rm --no-deps -T -e 'INFINITY_GRID_API_PUBLIC_KEY=API Public Key' -e 'INFINITY_GRID_API_SECRET_KEY=API Secret Key' infinity-grid live
+          check_mode 78 '' live-missing-secret "${compose[@]}" run --rm --no-deps -T -e INFINITY_GRID_API_PUBLIC_KEY=probe-public infinity-grid live
+          check_mode 0 "$live_args" live-real-keys "${compose[@]}" run --rm --no-deps -T "${real_keys[@]}" infinity-grid live
           check_mode 64 '' empty "${compose[@]}" run --rm --no-deps -T infinity-grid ''
           check_mode 64 '' invalid "${compose[@]}" run --rm --no-deps -T infinity-grid invalid
           check_mode 64 '' extra "${compose[@]}" run --rm --no-deps -T infinity-grid dry-run extra
+          test "$(flag_of "${compose[@]}" run --rm --no-deps -T "${real_keys[@]}" infinity-grid live)" = 'LIVE_FLAG:enabled'
+          test "$(flag_of "${compose[@]}" run --rm --no-deps -T infinity-grid dry-run)" = 'LIVE_FLAG:unset'
+          echo 'PASS: live marker is set only by the live branch with real keys'
       - name: Verify actual CLI configuration and PostgreSQL restart
         shell: bash
         run: |
@@ -97,6 +109,7 @@ jobs:
           assert env['INFINITY_GRID_RUN_STRATEGY'] == 'GridHODL_DynamicTrailing'
           assert env['INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT'] == '4.0'
           assert env['INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT'] == '0.5'
+          assert 'INFINITY_GRID_TRAILING_LIVE_ORDERS' not in env
           engine = 'infinity_grid.core.engine.BotEngine'
           with patch(engine) as factory:
               factory.return_value.run = AsyncMock()

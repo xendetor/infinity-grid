@@ -1,11 +1,15 @@
-# Development-only Docker Compose configuration for xendetor/infinity-grid.
+# Docker Compose configuration for xendetor/infinity-grid (GridHODL_DynamicTrailing).
+# Default mode is dry-run (no orders). Real orders are possible only with
+# command: ["live"], and only with real Kraken API keys in the shell environment.
+# Use a separate project for live trading so it gets its own fresh database volume:
+#   docker compose -p ig-live-btc-eur up -d
 name: ig-dry-btc-eur
 services:
   infinity-grid:
     build:
       context: .
       dockerfile: Dockerfile.dynamic-trailing
-    # The only mode selector. Live remains intentionally blocked in this image.
+    # The only mode selector: "dry-run" (default) or "live".
     command: ["dry-run"]
     entrypoint:
       - /bin/sh
@@ -18,7 +22,15 @@ services:
         fi
         case "$${1-dry-run}" in
           dry-run) exec infinity-grid run --dry-run --skip-permission-check ;;
-          live) printf '%s\n' 'Live trading is not enabled in this development image.' >&2; exit 78 ;;
+          live)
+            case "$${INFINITY_GRID_API_PUBLIC_KEY-}" in
+              ""|"API Public Key") printf '%s\n' 'Live mode requires a real Kraken API public key.' >&2; exit 78 ;;
+            esac
+            case "$${INFINITY_GRID_API_SECRET_KEY-}" in
+              ""|"API Secret Key") printf '%s\n' 'Live mode requires a real Kraken API secret key.' >&2; exit 78 ;;
+            esac
+            export INFINITY_GRID_TRAILING_LIVE_ORDERS=enabled
+            exec infinity-grid run ;;
           *) printf '%s\n' 'Invalid operating mode.' >&2; exit 64 ;;
         esac
       - infinity-grid-mode
@@ -30,7 +42,7 @@ services:
       # Placeholder defaults allow offline CI to resolve the Compose file without secrets.
       INFINITY_GRID_API_PUBLIC_KEY: "${INFINITY_GRID_API_PUBLIC_KEY:-API Public Key}"
       INFINITY_GRID_API_SECRET_KEY: "${INFINITY_GRID_API_SECRET_KEY:-API Secret Key}"
-      INFINITY_GRID_RUN_NAME: "Dynamic Trailing BTC/EUR Dry"
+      INFINITY_GRID_RUN_NAME: "Dynamic Trailing BTC/EUR"
       INFINITY_GRID_RUN_USERREF: 1756394883
       INFINITY_GRID_RUN_BASE_CURRENCY: "BTC"
       INFINITY_GRID_RUN_QUOTE_CURRENCY: "EUR"
@@ -38,7 +50,6 @@ services:
       INFINITY_GRID_RUN_INTERVAL: 0.02
       INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS: 1
       INFINITY_GRID_RUN_MAX_INVESTMENT: 10
-      # Development profile: broker writes remain locked in this strategy.
       INFINITY_GRID_RUN_STRATEGY: "GridHODL_DynamicTrailing"
       INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT: "4.0"
       INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT: "0.5"
@@ -50,7 +61,8 @@ services:
       INFINITY_GRID_RUN_DB_NAME: infinity_grid
       INFINITY_GRID_RUN_DB_USER: infinity_grid
       INFINITY_GRID_RUN_DB_PASSWORD: infinity_grid
-    restart: "no"
+    # Restart a crashed bot a few times; startup recovery reconciles open orders.
+    restart: "on-failure:5"
     cpus: "0.50"
     mem_limit: 512m
     networks:
