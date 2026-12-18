@@ -58,9 +58,10 @@ jobs:
             -e INFINITY_GRID_API_PUBLIC_KEY= -e INFINITY_GRID_API_SECRET_KEY= \
             -e KRAKEN_API_KEY= -e KRAKEN_API_SECRET= \
             -v "$PWD/tests/test_native_trailing_full_restart_cycle.py:/tmp/test_restart_cycle.py:ro" \
+            -v "$PWD/tests/test_native_trailing_multi_position.py:/tmp/test_multi_position.py:ro" \
             infinity-grid -eu -c '
               python -m pip install --disable-pip-version-check --no-cache-dir --target /tmp/restart-test-deps pytest
-              PYTHONPATH=/tmp/restart-test-deps python -m pytest -vv -ra --tb=short -p no:cacheprovider /tmp/test_restart_cycle.py
+              PYTHONPATH=/tmp/restart-test-deps python -m pytest -vv -ra --tb=short -p no:cacheprovider /tmp/test_restart_cycle.py /tmp/test_multi_position.py
             '
       - name: Record simulation scope
         if: success()
@@ -70,7 +71,8 @@ jobs:
             echo '### Offline live-like simulation passed'
             printf 'Commit: `%s`\n' "$GITHUB_SHA"
             echo 'Real strategy + disposable PostgreSQL; mocked Kraken order execution.'
-            echo 'Covers 4% arming, native +0.5% trailing intent, partial fills, duplicate events, lost acknowledgements, restart recovery, and one follow-up buy.'
+            echo 'Single position: 4% arming, native +0.5% trailing intent, partial fills, duplicate events, lost acknowledgements, restart recovery, one follow-up buy.'
+            echo 'Five positions: 5 grid buys of 10 EUR, replacement buy, 70 EUR investment guard, independent per-position arming, deferred follow-up when slots are full, restarts, grid pause on an unknown sell.'
             echo '**No real orders were placed.**'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Remove disposable test database and containers

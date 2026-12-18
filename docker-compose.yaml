@@ -3,6 +3,8 @@
 # command: ["live"], and only with real Kraken API keys in the shell environment.
 # Use a separate project for live trading so it gets its own fresh database volume:
 #   docker compose -p ig-live-btc-eur up -d
+# Trading values: 5 open buy orders of 10 EUR each, investment limit 70 EUR
+# (open buys + unsold positions; the guard also reserves one fee-adjusted order).
 name: ig-dry-btc-eur
 services:
   infinity-grid:
@@ -46,10 +48,10 @@ services:
       INFINITY_GRID_RUN_USERREF: 1756394883
       INFINITY_GRID_RUN_BASE_CURRENCY: "BTC"
       INFINITY_GRID_RUN_QUOTE_CURRENCY: "EUR"
-      INFINITY_GRID_RUN_AMOUNT_PER_GRID: 3
+      INFINITY_GRID_RUN_AMOUNT_PER_GRID: 10
       INFINITY_GRID_RUN_INTERVAL: 0.02
-      INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS: 1
-      INFINITY_GRID_RUN_MAX_INVESTMENT: 10
+      INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS: 5
+      INFINITY_GRID_RUN_MAX_INVESTMENT: 70
       INFINITY_GRID_RUN_STRATEGY: "GridHODL_DynamicTrailing"
       INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT: "4.0"
       INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT: "0.5"
