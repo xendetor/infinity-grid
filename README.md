@@ -1,6 +1,12 @@
+<p align="center">
+  <a href="README.md"><img src="doc/_static/images/flag_de.svg" alt="🇩🇪" height="16"> <b>Deutsch</b></a>
+  &nbsp;|&nbsp;
+  <a href="README.en.md"><img src="doc/_static/images/flag_gb.svg" alt="🇬🇧" height="16"> English</a>
+</p>
+
 # Infinity Grid mit nativem Kraken-Trailing-Stop (`GridHODL_DynamicTrailing`)
 
-Dieses Repository ist ein Fork von [btschwertfeger/infinity-grid](https://<scrubbed-url-domain>/btschwertfeger/infinity-grid), einem Grid-Trading-Bot für Kraken Spot. Der Fork ergänzt eine zusätzliche Strategie, **`GridHODL_DynamicTrailing`**: Sie kauft wie `GridHODL` gestaffelt auf Kursrückgänge, legt aber **keine feste Verkaufsorder** an. Stattdessen wartet sie, bis eine Position ein Gewinnziel erreicht (Standard: +4 %), und übergibt den Verkauf dann an einen **nativen Kraken-Trailing-Stop** (Standard: 0,5 % Abstand). So kann ein Anstieg über das Gewinnziel hinaus mitgenommen werden.
+Dieses Repository ist ein Fork von <a href="https&#58;//github.com/btschwertfeger/infinity-grid">btschwertfeger/infinity-grid</a>, einem Grid-Trading-Bot für Kraken Spot. Der Fork ergänzt eine zusätzliche Strategie, **`GridHODL_DynamicTrailing`**: Sie kauft wie `GridHODL` gestaffelt auf Kursrückgänge, legt aber **keine feste Verkaufsorder** an. Stattdessen wartet sie, bis eine Position ein Gewinnziel erreicht (Standard: +4 %), und übergibt den Verkauf dann an einen **nativen Kraken-Trailing-Stop** (Standard: 0,5 % Abstand). So kann ein Anstieg über das Gewinnziel hinaus mitgenommen werden.
 
 Die Grundfunktionen des ursprünglichen Bots (GridHODL, GridSell, SWING, cDCA, Datenbank, Telegram, Metrik-Endpunkt) bleiben erhalten. Die neue Strategie ist zusätzlich wählbar und ersetzt keine bestehende.
 
@@ -8,17 +14,30 @@ Die Grundfunktionen des ursprünglichen Bots (GridHODL, GridSell, SWING, cDCA, D
 
 **Inhalt**
 
+- [Grundidee: Grid-Trading](#grundidee-grid-trading)
 - [Funktionen der neuen Strategie](#funktionen-der-neuen-strategie)
 - [So funktioniert ein Zyklus](#so-funktioniert-ein-zyklus)
 - [Schnellstart unter Windows (PowerShell)](#schnellstart-unter-windows-powershell)
 - [Konfiguration](#konfiguration)
-- [Betrieb](#betrieb)
+- [Betrieb und Überwachung](#betrieb-und-überwachung)
 - [Sicherheitsmechanismen](#sicherheitsmechanismen)
 - [Fehlersuche](#fehlersuche)
 - [Weitere Strategien](#weitere-strategien)
 - [Tests und CI](#tests-und-ci)
 - [Bekannte Grenzen](#bekannte-grenzen)
 - [Herkunft und Lizenz](#herkunft-und-lizenz)
+
+## Grundidee: Grid-Trading
+
+Grid-Trading nutzt Kursschwankungen: Der Bot setzt in festen Abständen eine Reihe von Kauf- und Verkaufsorders (das „Grid“), kauft bei fallenden Kursen und verkauft bei steigenden. Der Abstand verschiebt sich mit dem Kurs, sodass der Bot ohne manuelles Eingreifen weiterarbeitet. Jeder Handel nutzt denselben Betrag in der Quotewährung (z. B. 10 € pro Order), was das Risiko über mehrere Preisstufen verteilt.
+
+<div align="center">
+  <img src="doc/_static/images/grid_trading_visualized.png?raw=true" alt="Günstig kaufen und teuer verkaufen in volatilen Märkten" width="800">
+  <br>
+  <em>Abbildung 1: Günstig kaufen, teuer verkaufen in volatilen Märkten (Abbildung aus dem Originalprojekt, die Währungspaare dienen nur der Illustration)</em>
+</div>
+
+Die neue Strategie dieses Forks ändert nur die **Verkaufsseite**: Statt eines festen Aufschlags nutzt sie einen nativen Kraken-Trailing-Stop.
 
 ## Funktionen der neuen Strategie
 
@@ -34,7 +53,7 @@ Die Grundfunktionen des ursprünglichen Bots (GridHODL, GridSell, SWING, cDCA, D
 | Stabile Order-Referenz | Verkäufe und Folgekäufe tragen eine aus der Position abgeleitete Client-Order-ID. Verlorene Antworten führen so nicht zu Doppelorders. |
 | Investitionslimit | `MAX_INVESTMENT` zählt offene Kauforders plus unverkaufte Positionen zum Einstandspreis. |
 | Startprüfung | Im Live-Modus bricht der Bot ab, wenn der Betrag pro Order unter dem Kraken-Mindestvolumen (`ordermin`, plus 5 % Reserve) liegt. |
-| Telegram-Status | Eine Statusmeldung kurz nach dem Start, danach stündlich (einstellbar): Kurs, Orders, Positionen, Engagement, nächstes Ziel, Warnungen. |
+| Telegram-Status | Eine Statusmeldung kurz nach dem Start, danach stündlich (einstellbar): Kurs, Orders, Positionen, Engagement, nächstes Ziel, Warnungen. Die Meldungen sind auf Deutsch. |
 | Ein Schalter für den Modus | In `docker-compose.yaml` steht `command: ["dry-run"]` (Standard) oder `["live"]`. Alle Werte stehen zentral in dieser Datei. |
 
 ## So funktioniert ein Zyklus
@@ -80,12 +99,18 @@ Alle drei Befehle müssen eine Version anzeigen. `docker version` darf bei `Serv
 
 ### 2. Kraken-API-Schlüssel anlegen
 
-In Kraken unter **Einstellungen → API → Schlüssel erstellen** einen **eigenen** Schlüssel für diesen Bot anlegen.
+In Kraken unter **Einstellungen → API → Schlüssel erstellen** einen **eigenen** Schlüssel für diesen Bot anlegen (Anleitung von Kraken: <a href="https&#58;//support.kraken.com/hc/en-us/articles/360000919966-How-to-create-an-API-key">How to create an API key</a>).
 
 | Zweck | Rechte aktivieren |
 | --- | --- |
 | Dry-Run (keine Orders) | `Query Funds`, `Query Open Orders & Trades`, `Query Closed Orders & Trades`, `Access WebSocket API` |
 | Live-Betrieb | zusätzlich `Create & Modify Orders` und `Cancel/Close Orders` |
+
+<div align="center">
+  <img src="doc/_static/images/kraken_api_key_permissions.png?raw=true" alt="Rechte des API-Schlüssels" width="700">
+  <br>
+  <em>Abbildung 2: Rechte des API-Schlüssels (Abbildung aus dem Originalprojekt; maßgeblich ist die Tabelle oben)</em>
+</div>
 
 **Auszahlungsrechte (`Withdraw Funds`) bleiben immer aus.** Eine IP-Beschränkung des Schlüssels ist empfehlenswert. Verwende pro Bot einen eigenen Schlüssel und trage Schlüssel nie in Dateien, Git oder Chats ein.
 
@@ -100,13 +125,17 @@ $s = Read-Host 'Telegram Bot Token' -AsSecureString
 $t = [System.Net.NetworkCredential]::new('', $s).Password.Trim().Trim('"').Trim("'")
 if ($t -like 'bot*') { $t = $t.Substring(3) }
 $env:INFINITY_GRID_RUN_TELEGRAM_TOKEN = $t
-try { (Invoke-RestMethod "https://<scrubbed-url-domain>/bot$t/getMe").result | Select-Object id, username } catch { 'Token ungueltig: ' + $_.ErrorDetails.Message }
+
+# Telegram-Adresse mit Token (nicht ausgeben oder weitergeben)
+$tg = 'https:' + '//api.telegram.org/bot' + $t
+
+try { (Invoke-RestMethod "$tg/getMe").result | Select-Object id, username } catch { 'Token ungueltig: ' + $_.ErrorDetails.Message }
 
 # Chat-ID anzeigen (nach /start an den Bot)
-(Invoke-RestMethod "https://<scrubbed-url-domain>/bot$t/getUpdates").result | ForEach-Object { $_.message.chat.id } | Select-Object -Unique
+(Invoke-RestMethod "$tg/getUpdates").result | ForEach-Object { $_.message.chat.id } | Select-Object -Unique
 
 $env:INFINITY_GRID_RUN_TELEGRAM_CHAT_ID = (Read-Host 'Chat-ID (nur die Zahl)').Trim()
-try { Invoke-RestMethod -Method Post -Uri "https://<scrubbed-url-domain>/bot$t/sendMessage" -Body @{ chat_id = $env:INFINITY_GRID_RUN_TELEGRAM_CHAT_ID; text = 'Test vom Bot' } | Out-Null; 'Telegram OK' } catch { 'Telegram-Fehler: ' + $_.ErrorDetails.Message }
+try { Invoke-RestMethod -Method Post -Uri "$tg/sendMessage" -Body @{ chat_id = $env:INFINITY_GRID_RUN_TELEGRAM_CHAT_ID; text = 'Test vom Bot' } | Out-Null; 'Telegram OK' } catch { 'Telegram-Fehler: ' + $_.ErrorDetails.Message }
 ```
 
 Fehlermeldung `404 Not Found` bedeutet: Der Token ist falsch. `chat not found` bedeutet: Chat-ID falsch oder dem Bot wurde noch nie geschrieben.
@@ -114,8 +143,9 @@ Fehlermeldung `404 Not Found` bedeutet: Der Token ist falsch. `chat not found` b
 ### 4. Code herunterladen
 
 ```powershell
-git clone https://<scrubbed-url-domain>/xendetor/infinity-grid.git C:\Users\$env:USERNAME\infinity-grid
-cd C:\Users\$env:USERNAME\infinity-grid
+$repo = 'https:' + '//github.com/xendetor/infinity-grid.git'
+git clone $repo "$HOME\infinity-grid"
+cd "$HOME\infinity-grid"
 git log -1 --format='%h %s'
 ```
 
@@ -229,7 +259,7 @@ Alle Optionen kommen über Umgebungsvariablen (`docker-compose.yaml`). Die volls
 
 Zum Hintergrund: `MAX_INVESTMENT` ist kein Verlustlimit und kein kontoweites Limit. Der Bot kauft nur, solange Engagement plus eine weitere Order samt Gebühr unter dem Wert bleibt. Bei 10 € pro Order und `MAX_INVESTMENT: 70` bedeutet das in der Praxis bis zu 6 gleichzeitig gebundene Einheiten.
 
-## Betrieb
+## Betrieb und Überwachung
 
 ```powershell
 docker compose -p ig-live-btc-eur ps                              # Status
@@ -241,7 +271,41 @@ docker compose -p ig-live-btc-eur stop infinity-grid              # Bot anhalten
 - **Nie** `docker compose ... down --volumes` ausführen. Das löscht die Positionsdatenbank.
 - Eine Statusmeldung in Telegram bestätigt nach jedem Start, dass der Bot läuft.
 - Der Bot verwaltet nur Orders, die er selbst angelegt hat. Verkäufe und Folgekäufe erkennt er an der Client-Order-ID.
-- Der Metrik-Endpunkt `http://<scrubbed-url-domain>/status%60 meldet den Zustand `RUNNING` und dient dem Container-Healthcheck.
+- Der Metrik-Endpunkt `127.0.0.1:8080/status` meldet den Zustand `RUNNING` und dient dem Container-Healthcheck.
+
+### Überwachung bei Kraken
+
+Orders und Positionen siehst und verwaltest du auch in der Kraken-Oberfläche. Du kannst dort Orders stornieren, der Bot verwaltet aber nur Orders, die er selbst angelegt hat.
+
+<div align="center">
+  <img src="doc/_static/images/kraken_dashboard.png?raw=true" alt="Orders in der Kraken-Weboberfläche" width="800">
+  <br>
+  <em>Abbildung 3: Orders in der Kraken-Weboberfläche (Abbildung aus dem Originalprojekt)</em>
+</div>
+
+### Überwachung per Telegram
+
+Der Originalbot sendet Benachrichtigungen über Telegram:
+
+<div align="center">
+  <img src="doc/_static/images/telegram_update.png?raw=true" alt="Telegram-Benachrichtigungen" height="500">
+  <br>
+  <em>Abbildung 4: Telegram-Benachrichtigungen des Originalbots (Abbildung aus dem Originalprojekt)</em>
+</div>
+
+Zusätzlich sendet diese Strategie die stündliche Statusmeldung. Sie ist so aufgebaut (Beispielwerte):
+
+```text
+📊 Dynamic Trailing BTC/EUR (BTC/EUR), LIVE
+├ Kurs: 41600.00 EUR
+├ Offene Kauforders: 4
+├ Positionen: 2 (open: 1, watching: 1), gehalten 0.00050000 BTC
+├ Engagement: 59.80 / 70.00 EUR
+├ Nächstes Ziel (Trailing-Start): 41600.00 EUR (+4.00 %)
+└ Aktive Trailing-Verkäufe bei Kraken: 1
+```
+
+Bei unklarer Verkaufsbestätigung oder einem Verkauf mit Restmenge erscheint zusätzlich eine Warnzeile mit ⚠️.
 
 ## Sicherheitsmechanismen
 
@@ -270,7 +334,7 @@ docker compose -p ig-live-btc-eur stop infinity-grid              # Bot anhalten
 
 ## Weitere Strategien
 
-Die ursprünglichen Strategien bleiben unverändert wählbar. Ausführliche Erklärungen stehen in der [Dokumentation des Originalprojekts](https://<scrubbed-url-domain>/en/stable/).
+Die ursprünglichen Strategien bleiben unverändert wählbar. Ausführliche Erklärungen stehen in der <a href="https&#58;//infinity-grid.readthedocs.io/en/stable/">Dokumentation des Originalprojekts</a>.
 
 | `INFINITY_GRID_RUN_STRATEGY` | Kurzbeschreibung |
 | --- | --- |
@@ -301,4 +365,4 @@ Zusätzlich liegt ein schreibgeschützter Kraken-Verbindungstest in `scripts/kra
 
 ## Herkunft und Lizenz
 
-Der Bot und die ursprünglichen Strategien stammen von [Benjamin T. Schwertfeger](https://<scrubbed-url-domain>/btschwertfeger/infinity-grid). Die Strategie `GridHODL_DynamicTrailing`, die Compose-Betriebsmodi, die Telegram-Statusmeldung und die zugehörigen Tests wurden in diesem Fork ergänzt. Die Änderungen gegenüber dem Stand des Forks vor der Erweiterung stehen im [CHANGELOG](CHANGELOG.md). Die Lizenzbedingungen stehen in der Datei `LICENSE`.
+Der Bot und die ursprünglichen Strategien stammen von <a href="https&#58;//github.com/btschwertfeger/infinity-grid">Benjamin T. Schwertfeger</a>. Die Strategie `GridHODL_DynamicTrailing`, die Compose-Betriebsmodi, die Telegram-Statusmeldung und die zugehörigen Tests wurden in diesem Fork ergänzt. Die Änderungen gegenüber dem Stand des Forks vor der Erweiterung stehen im [CHANGELOG](CHANGELOG.md). Die Lizenzbedingungen stehen in der Datei `LICENSE`.
