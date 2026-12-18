@@ -74,20 +74,21 @@ Dieser Abschnitt führt dich von einem frischen Rechner bis zum laufenden Bot. K
 
 ### 0. Voraussetzungen
 
-- Windows mit PowerShell, ein Rechner, der durchläuft (Energiesparmodus und Standby aus).
+- Windows 10 oder 11 und ein Rechner, der durchläuft (Energiesparmodus und Standby aus).
+- **PowerShell:** Windows-Taste drücken, `PowerShell` eingeben und mit Enter öffnen. Alle Befehle dieser Anleitung sind für **PowerShell** gedacht, nicht für die klassische Eingabeaufforderung (`cmd`). Prüfe das an der Zeile `PS C:\...>` vor dem Cursor.
 - Ein Kraken-Konto mit freiem Guthaben in der Quotewährung. Plane mindestens den Betrag von `MAX_INVESTMENT` plus Gebühren ein.
 - Optional ein Telegram-Konto für Statusmeldungen.
 
 ### 1. Git und Docker Desktop installieren
 
-PowerShell als Administrator öffnen:
+PowerShell als Administrator öffnen (Rechtsklick auf PowerShell, „Als Administrator ausführen“):
 
 ```powershell
 winget install --id Git.Git -e
 winget install --id Docker.DockerDesktop -e
 ```
 
-Rechner neu starten, Docker Desktop öffnen, Lizenz bestätigen und warten, bis die Engine läuft. Danach eine **neue** PowerShell öffnen und prüfen:
+Rechner neu starten, Docker Desktop öffnen, Lizenz bestätigen und warten, bis die Engine läuft. Danach eine **neue**, normale PowerShell öffnen und prüfen:
 
 ```powershell
 git --version
@@ -144,10 +145,15 @@ Fehlermeldung `404 Not Found` bedeutet: Der Token ist falsch. `chat not found` b
 
 ```powershell
 $repo = 'https:' + '//github.com/xendetor/infinity-grid.git'
-git clone $repo "$HOME\infinity-grid"
-cd "$HOME\infinity-grid"
+$dir  = Join-Path $env:USERPROFILE 'infinity-grid'
+git clone $repo $dir
+cd $dir
 git log -1 --format='%h %s'
 ```
+
+`$env:USERPROFILE` ist dein Windows-Benutzerordner. Für den Benutzer `Max` landet der Bot also in `C:\Users\Max\infinity-grid`. Den Ordner legt `git clone` selbst an, er darf noch nicht existieren. Willst du einen anderen Ort, ersetze die zweite Zeile, zum Beispiel durch `$dir = 'D:\Bots\infinity-grid'`.
+
+Alle weiteren Schritte führst du **in diesem Ordner** aus. Hast du später ein neues PowerShell-Fenster geöffnet, wechselst du mit `cd (Join-Path $env:USERPROFILE 'infinity-grid')` dorthin zurück (oder mit `cd $dir`, falls du einen eigenen Pfad gewählt hast, den du dann neu setzen musst).
 
 Für reproduzierbare Läufe kannst du zusätzlich einen getesteten Commit auschecken (`git checkout <SHA>`). Der Standardbranch enthält die neue Strategie.
 
@@ -326,6 +332,8 @@ Bei unklarer Verkaufsbestätigung oder einem Verkauf mit Restmenge erscheint zus
 | `Live start refused ... ordermin` | Betrag pro Order zu klein. Die Meldung nennt den nötigen Mindestbetrag. |
 | Fehler zu Berechtigungen | In Kraken das fehlende Recht aktivieren (siehe Schritt 2). |
 | Docker-Verbindungsfehler | Docker Desktop läuft nicht oder die Engine ist noch nicht bereit. |
+| `git clone` meldet „already exists“ | Der Zielordner existiert schon. Anderen Ordnernamen in `$dir` wählen oder den vorhandenen Ordner verwenden. |
+| Befehle wie `$env:...` funktionieren nicht | Du bist in der Eingabeaufforderung (`cmd`). PowerShell öffnen (siehe Schritt 0). |
 | Telegram: `404 Not Found` | Token falsch (Leerzeichen, Anführungszeichen oder Präfix `bot`). |
 | Telegram: `chat not found` | Chat-ID falsch oder dem Bot nie `/start` geschrieben. |
 | Keine Statusmeldung nach dem Start | Telegram-Variablen im selben Fenster setzen und den Container neu erstellen. Das Log zeigt, ob Telegram abgelehnt hat. |
