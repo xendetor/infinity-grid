@@ -74,20 +74,21 @@ This section takes you from a fresh computer to a running bot. Copy only the com
 
 ### 0. Prerequisites
 
-- Windows with PowerShell and a computer that stays on (disable sleep and standby).
+- Windows 10 or 11 and a computer that stays on (disable sleep and standby).
+- **PowerShell:** press the Windows key, type `PowerShell` and press Enter. All commands in this guide are meant for **PowerShell**, not for the classic Command Prompt (`cmd`). You can tell by the `PS C:\...>` prefix in front of the cursor.
 - A Kraken account with free balance in the quote currency. Plan for at least the amount of `MAX_INVESTMENT` plus fees.
 - Optionally a Telegram account for status messages.
 
 ### 1. Install Git and Docker Desktop
 
-Open PowerShell as administrator:
+Open PowerShell as administrator (right-click PowerShell, "Run as administrator"):
 
 ```powershell
 winget install --id Git.Git -e
 winget install --id Docker.DockerDesktop -e
 ```
 
-Restart the computer, open Docker Desktop, accept the license and wait until the engine is running. Then open a **new** PowerShell and check:
+Restart the computer, open Docker Desktop, accept the license and wait until the engine is running. Then open a **new**, normal PowerShell and check:
 
 ```powershell
 git --version
@@ -144,10 +145,15 @@ The error `404 Not Found` means the token is wrong. `chat not found` means the c
 
 ```powershell
 $repo = 'https:' + '//github.com/xendetor/infinity-grid.git'
-git clone $repo "$HOME\infinity-grid"
-cd "$HOME\infinity-grid"
+$dir  = Join-Path $env:USERPROFILE 'infinity-grid'
+git clone $repo $dir
+cd $dir
 git log -1 --format='%h %s'
 ```
+
+`$env:USERPROFILE` is your Windows user folder. For the user `Max` the bot ends up in `C:\Users\Max\infinity-grid`. `git clone` creates the folder itself, so it must not exist yet. If you want a different location, replace the second line, for example with `$dir = 'D:\Bots\infinity-grid'`.
+
+You run all following steps **in this folder**. If you open a new PowerShell window later, change back with `cd (Join-Path $env:USERPROFILE 'infinity-grid')` (or with `cd $dir` if you chose your own path, which you then have to set again).
 
 For reproducible runs you can additionally check out a tested commit (`git checkout <SHA>`). The default branch contains the new strategy.
 
@@ -326,6 +332,8 @@ If a sale confirmation is unclear or a sale ended with a remainder, an additiona
 | `Live start refused ... ordermin` | Amount per order too small. The message names the required minimum amount. |
 | Permission errors | Enable the missing permission in Kraken (see step 2). |
 | Docker connection error | Docker Desktop is not running or the engine is not ready yet. |
+| `git clone` reports "already exists" | The target folder already exists. Choose a different folder name in `$dir` or use the existing folder. |
+| Commands like `$env:...` do not work | You are in the Command Prompt (`cmd`). Open PowerShell (see step 0). |
 | Telegram: `404 Not Found` | Wrong token (spaces, quotation marks or a `bot` prefix). |
 | Telegram: `chat not found` | Wrong chat ID or you never sent `/start` to the bot. |
 | No status message after start | Set the Telegram variables in the same window and re-create the container. The log shows whether Telegram rejected the message. |
