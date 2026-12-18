@@ -5,6 +5,8 @@
 #   docker compose -p ig-live-btc-eur up -d
 # Trading values: 5 open buy orders of 10 EUR each, investment limit 70 EUR
 # (open buys + unsold positions; the guard also reserves one fee-adjusted order).
+# Telegram: set INFINITY_GRID_RUN_TELEGRAM_TOKEN and INFINITY_GRID_RUN_TELEGRAM_CHAT_ID
+# in the shell before "docker compose up". They are never stored in this file.
 name: ig-dry-btc-eur
 services:
   infinity-grid:
@@ -56,8 +58,11 @@ services:
       INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT: "4.0"
       INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT: "0.5"
       INFINITY_GRID_RUN_EXCHANGE: Kraken
-      # INFINITY_GRID_RUN_TELEGRAM_TOKEN: ""
-      # INFINITY_GRID_RUN_TELEGRAM_CHAT_ID: ""
+      # Status message to Telegram: first one after start, then every N seconds (0 = off).
+      INFINITY_GRID_TRAILING_STATUS_INTERVAL_SECONDS: "3600"
+      # Pass-through from the shell (no value here): unset in the shell means unset in the container.
+      INFINITY_GRID_RUN_TELEGRAM_TOKEN:
+      INFINITY_GRID_RUN_TELEGRAM_CHAT_ID:
       INFINITY_GRID_RUN_DB_HOST: postgresql
       INFINITY_GRID_RUN_DB_PORT: 5432
       INFINITY_GRID_RUN_DB_NAME: infinity_grid
@@ -77,7 +82,7 @@ services:
           grep -Eq '"state"[[:space:]]*:[[:space:]]*"RUNNING"'
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 3
       start_period: 15s
   postgresql:
     image: postgres:18-bookworm

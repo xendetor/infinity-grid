@@ -18,6 +18,7 @@ from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
 from infinity_grid.strategies.trailing_live_gate import live_orders_enabled
 from infinity_grid.strategies.trailing_order_reference import trailing_client_order_id
+from infinity_grid.strategies.trailing_status import build_status_message, status_interval_seconds
 
 LOG = getLogger(__name__)
 
@@ -30,6 +31,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._followup_buys = FollowupBuyHandoff(db, config.userref)
         self._trailing_market = None
         self._next_recovery_check = 0.0
+        self._status_interval = status_interval_seconds()
+        self._next_status_at = None
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
         if self._config.dry_run:
@@ -342,8 +345,38 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             return
         super().handle_filled_order_event(txid)
 
+    def _maybe_send_status(self):
+        """Send a read-only status summary through the existing notification channel.
+
+        The first message follows right after the bot is ready (confirms Telegram
+        works), then one per interval. A failure here is logged and never affects
+        trading.
+        """
+        interval = getattr(self, "_status_interval", 0)
+        if not interval or not getattr(self, "_ready_to_trade", False):
+            return
+        now = monotonic()
+        next_due = getattr(self, "_next_status_at", None)
+        if next_due is not None and now < next_due:
+            return
+        self._next_status_at = now + interval
+        try:
+            positions = [position for position, _ in self._trailing_repository.list_positions()]
+            text = build_status_message(
+                name=self._config.name, live=not self._config.dry_run,
+                ticker=getattr(self, "_ticker", None),
+                base=self._config.base_currency, quote=self._config.quote_currency,
+                positions=positions,
+                open_buys=self._orderbook_table.count(filters={"side": self._exchange_domain.BUY}),
+                investment=self._investment, max_investment=self._config.max_investment,
+            )
+            self._event_bus.publish("notification", data={"message": text})
+        except Exception:
+            LOG.exception("Status notification failed; trading is not affected")
+
     def on_message(self, message):
         super().on_message(message)
+        self._maybe_send_status()
         if not self._ready_to_trade or self._state_machine.state != States.RUNNING:
             return
         try:
