@@ -82,7 +82,7 @@ services:
           grep -Eq '"state"[[:space:]]*:[[:space:]]*"RUNNING"'
       interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 5
       start_period: 15s
   postgresql:
     image: postgres:18-bookworm
