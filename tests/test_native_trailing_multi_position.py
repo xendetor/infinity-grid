@@ -61,6 +61,7 @@ class Harness:
         self.ids = count(1)
         self.lose_next_sell_ack = False
         self.peak = 0.0
+        self.ticker = TICKER
         self.db = self.bot = None
 
         ex = Mock(spec=KrakenExchangeRESTServiceAdapter)
@@ -72,6 +73,7 @@ class Harness:
         ]
         ex.get_orders_info.side_effect = lambda *, txid: self.orders.get(txid)
         ex.get_order_with_retry.side_effect = lambda *, txid, **_: self.orders[txid]
+        ex.cancel_order.side_effect = lambda *, txid, **_: self.update(txid, status='canceled')
         ex.find_order_by_client_id.side_effect = lambda ref: next(
             (o for txid, o in self.orders.items()
              if txid in self.visible and o.client_order_id == ref), None,
@@ -112,6 +114,9 @@ class Harness:
     def created_sells(self):
         return [c for c in self.created if c['side'] == 'sell']
 
+    def open_buys_at_exchange(self):
+        return [o for o in self.orders.values() if o.side == 'buy' and o.status == 'open']
+
     # ---- bot lifecycle -----------------------------------------------------
     def start(self):
         db = DBConnect(self.db_config)
@@ -120,7 +125,7 @@ class Harness:
         bot = GridHODLDynamicTrailingStrategy(self.cfg, Mock(), StateMachine(States.RUNNING), db)
         bot._rest_api = self.exchange
         bot._exchange_domain = KrakenExchangeRESTServiceAdapter.get_exchange_domain(self.exchange)
-        bot._ticker = TICKER
+        bot._ticker = self.ticker
         bot._cost_decimals = 2
         bot._amount_per_grid_plus_fee = AMOUNT_PER_GRID * FEE_FACTOR
         # Only the fake exchange can be reached through this test gateway.
@@ -136,6 +141,10 @@ class Harness:
         self.db.close()
         return self.start()
 
+    def set_ticker(self, price):
+        self.ticker = float(price)
+        self.bot._ticker = self.ticker
+
     def tick(self):
         """What every ticker update does: grid maintenance."""
         self.bot._GridStrategyBase__check_price_range()
@@ -147,9 +156,11 @@ class Harness:
         self.bot._GridStrategyBase__sync_order_book()
         self.record()
 
-    def fill_buy(self, txid):
+    def fill_buy(self, txid, move_ticker=True):
         order = self.orders[txid]
         self.update(txid, status='closed', vol_exec=order.vol)
+        if move_ticker:  # the market fell to our limit price
+            self.set_ticker(order.price)
         self.bot.handle_filled_order_event(txid)
         self.record()
 
@@ -169,10 +180,7 @@ class Harness:
 
     def exposure(self):
         """Open buy orders at Kraken plus unsold positions at cost."""
-        open_buys = sum(
-            o.price * o.vol for o in self.orders.values()
-            if o.side == 'buy' and o.status == 'open'
-        )
+        open_buys = sum(o.price * o.vol for o in self.open_buys_at_exchange())
         held = sum(
             p.trailing.entry_price * (p.sell.requested_volume - p.sell.executed_volume)
             for p, _ in self.bot._trailing_repository.list_positions()
@@ -180,8 +188,9 @@ class Harness:
         return open_buys + float(held)
 
     def record(self):
-        self.peak = max(self.peak, self.exposure())
-        assert self.exposure() <= MAX_INVESTMENT, f'exposure {self.exposure()} above {MAX_INVESTMENT}'
+        exposure = self.exposure()
+        self.peak = max(self.peak, exposure)
+        assert exposure <= MAX_INVESTMENT, f'exposure {exposure} above {MAX_INVESTMENT}'
 
     def open_buy_count(self):
         return self.bot._orderbook_table.count(filters={'side': 'buy'})
@@ -214,8 +223,8 @@ def test_five_positions_respect_cap_and_trail_independently(harness):
     assert not h.created_sells()
     b = [c['txid'] for c in buys]
 
-    # 2. Two buys fill: no sell order is placed, one replacement buy appears,
-    #    then the investment guard stops any further buy.
+    # 2. Two buys fill (price fell to them): no sell order is placed, one
+    #    replacement buy appears, then the investment guard stops further buys.
     h.fill_buy(b[0])
     h.tick()
     assert len(h.created_buys()) == 6
@@ -265,7 +274,8 @@ def test_five_positions_respect_cap_and_trail_independently(harness):
     assert h.position(b[1]).sell.executed_volume == Decimal(str(partial))
     assert len(h.created) == total_before
 
-    # 6. Full fill: exactly one follow-up buy, even with duplicate events.
+    # 6. The market rose; full fill: exactly one follow-up buy, even with duplicate events.
+    h.set_ticker(40700.0)
     h.update(sell1, status='closed', vol_exec=h.orders[sell1].vol, price=float(e2 * Decimal('1.045')))
     bot.handle_filled_order_event(sell1)
     h.record()
@@ -311,7 +321,8 @@ def test_five_positions_respect_cap_and_trail_independently(harness):
     assert h.open_buy_count() == 5
 
     # 10. A slot frees up: the deferred follow-up buy takes it exactly once.
-    h.fill_buy(b[2])
+    h.set_ticker(39900.0)
+    h.fill_buy(b[2], move_ticker=False)
     h.tick()
     assert len(h.created_buys()) == 8
     assert not bot._followup_buys.list_ready()
@@ -321,6 +332,34 @@ def test_five_positions_respect_cap_and_trail_independently(harness):
 
     # Peak exposure stayed at the guard level, never above the 70 EUR cap.
     assert 59.5 < h.peak <= MAX_INVESTMENT
+
+
+def test_rally_shifts_buys_up_without_breaking_cap(harness):
+    h = harness
+    bot = h.start()
+    h.tick()
+    b = [c['txid'] for c in h.created_buys()]
+    assert len(b) == 5
+
+    h.fill_buy(b[0])
+    h.tick()
+    h.fill_buy(b[1])
+    h.tick()
+    assert len(h.created_buys()) == 6 and h.open_buy_count() == 4
+    old_open = {o.txid for o in h.open_buys_at_exchange()}
+
+    # The price rallies far above the grid: open buys are cancelled and re-placed
+    # higher, but the two held positions still count against the 70 EUR cap.
+    h.set_ticker(TICKER)
+    h.tick()
+    assert h.exchange.cancel_order.call_count == 4
+    assert all(h.orders[txid].status == 'canceled' for txid in old_open)
+    assert len(h.created_buys()) == 10
+    assert len(h.open_buys_at_exchange()) == 4 and h.open_buy_count() == 4
+    assert not h.created_sells()
+    assert h.phase(b[0]) is SellPhase.WATCHING and h.phase(b[1]) is SellPhase.WATCHING
+    assert 59.5 < h.exposure() <= MAX_INVESTMENT
+    assert bot._max_investment_reached
 
 
 def test_lost_sell_acknowledgement_pauses_grid_until_reconciled(harness):
