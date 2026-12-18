@@ -1,440 +1,304 @@
-<h1 align="center">Multi-Exchange Infinity Grid Trading Algorithm</h1>
-
-<div align="center">
-
-[![GitHub](https://badgen.net/badge/icon/github?icon=github&label)](https://github.com/btschwertfeger/infinity-grid)
-[![Generic
-badge](https://img.shields.io/badge/python-3.11+-blue.svg)](https://shields.io/)
-[![Downloads](https://static.pepy.tech/personalized-badge/infinity-grid?period=total&units=abbreviation&left_color=grey&right_color=orange&left_text=downloads)](https://pepy.tech/project/infinity-grid)
-
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
-[![Typing](https://img.shields.io/badge/typing-mypy-informational)](https://mypy-lang.org/)
-[![CI/CD](https://github.com/btschwertfeger/infinity-grid/actions/workflows/cicd.yaml/badge.svg?branch=master)](https://github.com/btschwertfeger/infinity-grid/actions/workflows/cicd.yaml)
-[![codecov](https://codecov.io/gh/btschwertfeger/infinity-grid/branch/master/badge.svg)](https://app.codecov.io/gh/btschwertfeger/infinity-grid)
-
-[![OpenSSF
-ScoreCard](https://img.shields.io/ossf-scorecard/github.com/btschwertfeger/infinity-grid?label=openssf%20scorecard&style=flat)](https://securityscorecards.dev/viewer/?uri=github.com/btschwertfeger/infinity-grid)
-[![OpenSSF Best
-Practices](https://www.bestpractices.dev/projects/9956/badge)](https://www.bestpractices.dev/projects/9956)
-
-[![release](https://shields.io/github/release-date/btschwertfeger/infinity-grid)](https://github.com/btschwertfeger/infinity-grid/releases)
-[![release](https://img.shields.io/pypi/v/infinity-grid)](https://pypi.org/project/infinity-grid/)
-[![Documentation Status Stable](https://readthedocs.org/projects/infinity-grid/badge/?version=stable)](https://infinity-grid.readthedocs.io/en/stable)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17034315.svg)](https://doi.org/10.5281/zenodo.17034315)
-
-[![Telegram](https://img.shields.io/badge/Join_our_community-Telegram-blue?logo=telegram&logoColor=whiteg)](https://t.me/mx_infinity_grid)
-[![Running instance](https://img.shields.io/badge/Preview_a_running_instance-Telegram-blue?logo=telegram&logoColor=whiteg)](https://t.me/mx_infinity_grid/3)
-
-</div>
-
-> ⚠️ **Disclaimer**: This software was initially designed for private use only.
-> Please note that this project is independent and not endorsed by any of the
-> supported exchanges including Kraken or Payward Ltd. Users should be aware
-> that they are using third-party software, and the authors of this project are
-> not responsible for any issues, losses, or risks associated with its usage.
-> **The supported exchanges and their parent companies are in no way associated
-> with the authors of this package and documentation.**
->
-> _There is no guarantee that this software will work flawlessly at this or later
-> times. Of course, no responsibility is taken for possible profits or losses.
-> This software probably has some errors in it, so use it at your own risk. Also
-> no one should be motivated or tempted to invest assets in speculative forms of
-> investment. By using this software you release the author(s) from any
-> liability regarding the use of this software._
-
-The infinity-grid is a trading algorithm that uses grid trading strategies that
-places buy and sell orders in a grid-like manner, while following the principle
-of buying low and selling high. It is designed for trading cryptocurrencies,
-stocks, and derivatives on various exchanges, initially only supporting
-[Kraken](https://pro.kraken.com) Spot exchange with plans to expand to other
-major exchanges, is written in Python and currently uses the
-[python-kraken-sdk](https://github.com/btschwertfeger/python-kraken-sdk) library
-to interact with the Kraken API, with additional exchange adapters planned.
-
-The algorithm requires a PostgreSQL or SQLite database and is designed to be run
-in a container. The algorithm can be configured to use different
-trading strategies, such as GridHODL, GridSell, SWING, and cDCA. While the
-verbosity levels of logging provide useful insights into the algorithms's
-behavior, the custom notification channels such as Telegram can be used to
-receive updates on the algorithms's activity.
-
-Note: This project is the successor of the
-[kraken-infinity-grid](https://github.com/btschwertfeger/kraken-infinity-grid).
-
-**Documentation:**
-
-- https://infinity-grid.readthedocs.io/en/latest/
-- https://infinity-grid.readthedocs.io/en/stable/
-
-**PnL Calculator (for tax purposes):**
-
-- Kraken: https://github.com/btschwertfeger/kraken-pnl-calculator
-
-**Product Support Matrix:**
-
-| Exchange                                              | Status  |
-| ----------------------------------------------------- | ------- |
-| [Binance](https://binance.com)                        | Planned |
-| [Coinbase](https://binance.com)                       | Planned |
-| [Kraken](https://pro.kraken.com) (Crypto and xStocks) | ✅      |
-| Other ideas? Issues and PRs are welcome!              | 💡      |
-
-## 📑 Table of Contents
-
-- [📚 Fundamental Concepts](#-fundamental-concepts)
-  - [📈 The Core Idea: Grid Trading](#-the-core-idea-grid-trading)
-  - [📊 Key Elements of Grid Trading](#-key-elements-of-grid-trading)
-  - [📉 Risk Management and Reinvestment](#-risk-management-and-reinvestment)
-- [📊 Available Strategies](#-available-strategies)
-  - [`GridHODL`](#gridhodl)
-  - [`GridSell`](#gridsell)
-  - [`SWING`](#swing)
-  - [`cDCA`](#cdca)
-- [🚀 Setup](#-setup)
-  - [Preparation](#preparation)
-  - [Running the Algorithm](#running-the-algorithm)
-- [🛠 Configuration](#-configuration)
-- [📡 Monitoring](#-monitoring)
-- [🚨 Troubleshooting](#-troubleshooting)
-- [📈 Backtesting](#-backtesting)
-- [📝 Versioning](#-versioning)
-
-## 📚 Fundamental concepts
-
-`infinity-grid` is a sophisticated trading algorithm designed for
-automated cryptocurrency trading using a grid strategy. This approach is
-particularly effective in volatile markets, where frequent price fluctuations
-allow for consistent profit opportunities through structured buying and selling
-patterns.
-
-### 📈 The core idea: Grid trading
-
-At its essence, grid trading aims to capitalize on market volatility by setting
-a series of buy and sell orders at predefined intervals. The algorithm operates
-within a "grid" of prices, purchasing assets when prices dip and selling them as
-prices rise. This systematic approach helps in capturing small gains repeatedly,
-leveraging the natural oscillations in market prices.
-
-<div align="center">
-  <figure>
-    <img
-    src="doc/_static/images/grid_trading_visualized.png?raw=true"
-    alt="Buying low and selling high in high-volatile markets"
-    style="background-color: white; border-radius: 7px">
-    <figcaption>Figure 1: Buying low and selling high in high-volatile markets</figcaption>
-  </figure>
-</div>
-
-_All currency pairs mentioned here are for illustrative purposes only._
-
-### 📊 Key Elements of Grid Trading
-
-1. **Intervals**: Unlike fully static systems, `infinity-grid` uses fixed
-   intervals that shift up or down based on price movements, ensuring continuous
-   trading and avoids manual interactions. This flexibility is crucial for
-   maintaining profitability in diverse market environments.
-
-2. **Volatility Advantage**: High volatility is a friend to grid traders. The
-   more the price oscillates, the more opportunities arise to buy low and sell
-   high. The algorithm thrives in such conditions, with each price movement
-   potentially triggering a profitable trade.
-
-3. **Consistent Position Sizing**: Each trade involves a consistent volume in
-   terms of the quote currency (e.g., $100 per trade). This uniformity
-   simplifies the management of trades and helps in maintaining a balanced
-   portfolio.
-
-### 📉 Risk Management and Reinvestment
-
-1. **Risk Mitigation**: The algorithm inherently incorporates risk management by
-   spreading investments across multiple price levels and maintaining almost
-   consistent trade sizes. This diversification reduces the impact of adverse
-   market movements on the overall portfolio.
-
-2. **Reinvestment Mechanism**: Accumulated profits can be reinvested, enhancing
-   the trading capital and potential returns. The algorithm automatically
-   adjusts buy and and places sell orders to reflect the increased capital, thus
-   compounding growth over time.
-
-## 📊 Available strategies
-
-Each of the following strategies is designed to leverage different aspects of
-market behavior, providing flexibility and adaptability to traders depending on
-their risk tolerance, market outlook, and investment goals.
-
-### `GridHODL`
-
-The _GridHODL_ strategy operates on a predefined grid system where buy and sell
-orders are placed at fixed intervals below and above the current market price,
-respectively. This strategy is designed to capitalize on market fluctuations by
-buying low and selling high, ensuring gradual accumulation of the base currency
-over time.
-
-Technical Breakdown:
-
-- **Order Placement**: The algorithm dynamically adjusts $n$ buy orders below
-  the current market price. For example, with a 4% interval, if the current BTC
-  price is $50,000, the first buy order is set at $48,000, the second at
-  $46,080, and so on.
-- **Execution**: Upon execution of a buy order, a corresponding sell order is
-  immediately placed at 4% above the purchase price respecting a fixed quote
-  volume. This creates a cycle of continuous buying and selling, with each cycle
-  aiming to yield a small portion in the base currency.
-- **Accumulation**: Unlike traditional trading strategies, GridHODL is designed
-  to accumulate the base currency gradually. Each buy order slightly increases
-  the holdings, while the fixed order size in terms of quote currency (e.g.,
-  $100) ensures consistent exposure.
-
-This strategy is particularly effective in sideways, slightly, and high volatile
-markets, where frequent price oscillations allow for regular execution of the
-grid orders. Accumulating the base currency over time can lead to significant
-gains, especially when prices rise after a long accumulation phase.
-
-### `GridSell`
-
-The _GridSell_ is a complementary approach to `GridHODL`, focusing on
-liquidating the purchased base currency in each trade cycle to realize immediate
-profits. The key distinction is that each sell order matches the total quantity
-bought in the preceding buy order.
-
-Technical Breakdown:
-
-- **Order Logic**: For every buy order executed (e.g., purchasing $100 worth of
-  BTC at $48,000), a sell order is placed for the entire amount of BTC acquired
-  at a 4% higher price. This ensures that each trade cycle results in a complete
-  turnover of the base currency.
-- **Profit Realization**: The strategy ensures that profits are locked in at
-  each cycle, reducing the need for long-term accumulation or holding. It is
-  particularly suitable for traders who prioritize short-term gains over base
-  currency accumulation.
-- **Risk Mitigation**: By liquidating the entire bought amount, the GridSell
-  strategy minimizes exposure to prolonged market downturns, ensuring that the
-  trader consistently realizes profits without holding onto assets for extended
-  periods.
-
-### `SWING`
-
-The _SWING_ strategy builds upon `GridHODL` but introduces a mechanism to
-capitalize on significant upward price movements by selling accumulated base
-currency at higher levels.
-
-Technical Breakdown:
-
-- **Market Adaptation**: This strategy tracks the highest buy price within a
-  defined range (e.g., $40,000 to $80,000). If the market price exceeds this
-  range (e.g., rises to $83,200), the algorithm initiates sell orders at
-  predefined intervals (e.g., 4% above the highest buy price).
-- **Sell Execution**: Unlike `GridHODL`, which focuses on buying and selling in
-  cycles, SWING starts selling accumulated base currency once the price
-  surpasses the highest recorded buy price. This ensures that profits are
-  captured during bullish market trends.
-- **Continuous Accumulation**: Even as it initiates sell orders above the
-  highest buy price, the algorithm continues to place buy orders below it,
-  ensuring that base currency accumulation continues during market dips.
-- **Profit Maximization**: This dual approach allows traders to benefit from
-  both upward trends (through sell orders) and downward corrections (through
-  continued accumulation).
-
-> ⚠️ It also starts selling the already existing base currency above the current
-> price. This should be kept in mind when choosing this strategy.
-
-### `cDCA`
-
-The _cDCA_ (Custom Dollar-Cost Averaging) strategy diverges from traditional DCA
-by incorporating dynamic interval adjustments to optimize long-term accumulation
-of the base currency.
-
-Technical Breakdown:
-
-- **Fixed Interval Purchases**: Unlike time-based DCA, cDCA places buy orders at
-  fixed percentage intervals (e.g., every 4% price movement) rather than at
-  regular time intervals. This ensures that purchases are made in response to
-  market movements rather than arbitrary time frames.
-- **No Sell Orders**: cDCA focuses purely on accumulation. It consistently buys
-  the base currency (e.g., $100 worth of BTC) at each interval without placing
-  corresponding sell orders, banking on long-term price appreciation.
-- **Adaptive Buy Orders**: The algorithm adapts to rising prices by shifting buy
-  orders upward rather than letting them fall out of scope. For instance, if the
-  price exceeds $60,000, new buy orders are placed at 4% intervals below this
-  new level, maintaining relevance in the current market context.
-- **Long-Term Growth**: This strategy is ideal for traders with a long-term
-  investment horizon, aiming to build a significant position in the base
-  currency over time, with the expectation of future price increases.
-
-<a name="setup"></a>
-
-## 🚀 Setup
-
-<a name="preparation"></a>
-
-### Preparation
-
-Before installing and running the `infinity-grid` algorithm, you need to make
-sure to fully understand the available trading strategies and their
-configuration. Avoid running the algorithm with real money before you are
-confident in the algorithm's behavior and performance!
-
-Depending on the used exchange, different preparatory steps might be needed. In
-the following, the steps for use with the Kraken Crypto Asset Exchange are
-shown:
-
-1. In order to trade at the [Kraken Crypto Asset
-   Exchange](https://pro.kraken.com), you need to generate API keys for the
-   Kraken exchange (see [How to create an API
-   key](https://support.kraken.com/hc/en-us/articles/360000919966-How-to-create-an-API-key)).
-   Make sure to generate keys with the required permissions for trading and
-   querying orders:
-
-<div align="center">
-  <figure>
-    <img
-    src="doc/_static/images/kraken_api_key_permissions.png?raw=true"
-    alt="Required API key permissions"
-    style="background-color: white; border-radius: 7px">
-    <figcaption>Figure 2: Required API key permissions</figcaption>
-  </figure>
-</div>
-
-2. [optional] The algorithm leverages Telegram Bots to send notifications about
-   the current state of the algorithm. We need two, one for the notifications
-   about the algorithm's state and trades and one for notifications about
-   errors.
-   - Create two bots, name as you wish via: https://telegram.me/BotFather.
-   - Start the chat with both new Telegram bots and write any message to ensure
-     that the chat ID is available in the next step.
-   - Get the bot token from the BotFather and access
-     `https://api.telegram.org/bot<your bot token here>/getUpdates` to receive
-     your chat ID.
-   - Save the chat IDs as well as the bot tokens for both of them, we'll need
-     them later.
-
-### Running the algorithm
-
-The repository of the
-[`infinity-grid`](https://github.com/btschwertfeger/infinity-grid)
-contains a `docker-compose.yaml` file that can be used to run the algorithm
-using Docker Compose. This file also provides a default configuration for the
-PostgreSQL database. To run the algorithm, ensure the required environment
-variables are set and start the containers using:
-
-```bash
-docker compose up -d
+# Infinity Grid mit nativem Kraken-Trailing-Stop (`GridHODL_DynamicTrailing`)
+
+Dieses Repository ist ein Fork von [btschwertfeger/infinity-grid](https://<scrubbed-url-domain>/btschwertfeger/infinity-grid), einem Grid-Trading-Bot für Kraken Spot. Der Fork ergänzt eine zusätzliche Strategie, **`GridHODL_DynamicTrailing`**: Sie kauft wie `GridHODL` gestaffelt auf Kursrückgänge, legt aber **keine feste Verkaufsorder** an. Stattdessen wartet sie, bis eine Position ein Gewinnziel erreicht (Standard: +4 %), und übergibt den Verkauf dann an einen **nativen Kraken-Trailing-Stop** (Standard: 0,5 % Abstand). So kann ein Anstieg über das Gewinnziel hinaus mitgenommen werden.
+
+Die Grundfunktionen des ursprünglichen Bots (GridHODL, GridSell, SWING, cDCA, Datenbank, Telegram, Metrik-Endpunkt) bleiben erhalten. Die neue Strategie ist zusätzlich wählbar und ersetzt keine bestehende.
+
+> ⚠️ **Haftungsausschluss:** Diese Software handelt mit echtem Geld, sobald du den Live-Modus startest. Sie ist ein privates Projekt, steht in keiner Verbindung zu Kraken (Payward Ltd.) und kommt ohne jede Garantie. Es gibt keinen Stop-Loss: Fällt der Kurs nach einem Kauf, wird die Position gehalten. Setze nur Beträge ein, deren Verlust du tragen kannst. Mit der Nutzung entlässt du die Autoren aus jeder Haftung.
+
+**Inhalt**
+
+- [Funktionen der neuen Strategie](#funktionen-der-neuen-strategie)
+- [So funktioniert ein Zyklus](#so-funktioniert-ein-zyklus)
+- [Schnellstart unter Windows (PowerShell)](#schnellstart-unter-windows-powershell)
+- [Konfiguration](#konfiguration)
+- [Betrieb](#betrieb)
+- [Sicherheitsmechanismen](#sicherheitsmechanismen)
+- [Fehlersuche](#fehlersuche)
+- [Weitere Strategien](#weitere-strategien)
+- [Tests und CI](#tests-und-ci)
+- [Bekannte Grenzen](#bekannte-grenzen)
+- [Herkunft und Lizenz](#herkunft-und-lizenz)
+
+## Funktionen der neuen Strategie
+
+| Funktion | Kurzerklärung |
+| --- | --- |
+| Gestaffelte Kauforders | Bis zu `N_OPEN_BUY_ORDERS` Limit-Käufe (Post-Only), jeweils um das Grid-Intervall tiefer. Jeder Kauf hat denselben Betrag in der Quotewährung. |
+| Positionen pro Kauf | Jeder bestätigte Kauf wird als eigene Position gespeichert, mit eigenem Einstiegskurs und eigenem Ziel. |
+| Kein Verkauf vor dem Ziel | Bis zum Gewinnziel liegt bei Kraken keine Verkaufsorder. Der Bot beobachtet nur den Kurs. |
+| Nativer Trailing-Stop | Beim Gewinnziel (Standard +4 % auf den Einstiegskurs) legt der Bot für die Menge dieser Position eine Kraken-Order `trailing-stop` mit Offset `+0.5%` an. |
+| Abstimmung mit Kraken | Teilfüllungen, doppelte Ereignisse, Ablauf und Storno werden mit dem Orderstand bei Kraken abgeglichen. Gefüllte Mengen werden nie doppelt gezählt. |
+| Genau ein Folgekauf | Erst nach vollständig bestätigtem Verkauf entsteht über die vorhandene GridHODL-Logik genau ein neuer Kauf. Ist kein Platz im Raster oder das Investitionslimit erreicht, wird er aufgeschoben. |
+| Neustartfest | Positionen und Orderabsichten liegen in der Datenbank (PostgreSQL oder SQLite). Nach einem Neustart wird abgeglichen statt neu gesendet. |
+| Stabile Order-Referenz | Verkäufe und Folgekäufe tragen eine aus der Position abgeleitete Client-Order-ID. Verlorene Antworten führen so nicht zu Doppelorders. |
+| Investitionslimit | `MAX_INVESTMENT` zählt offene Kauforders plus unverkaufte Positionen zum Einstandspreis. |
+| Startprüfung | Im Live-Modus bricht der Bot ab, wenn der Betrag pro Order unter dem Kraken-Mindestvolumen (`ordermin`, plus 5 % Reserve) liegt. |
+| Telegram-Status | Eine Statusmeldung kurz nach dem Start, danach stündlich (einstellbar): Kurs, Orders, Positionen, Engagement, nächstes Ziel, Warnungen. |
+| Ein Schalter für den Modus | In `docker-compose.yaml` steht `command: ["dry-run"]` (Standard) oder `["live"]`. Alle Werte stehen zentral in dieser Datei. |
+
+## So funktioniert ein Zyklus
+
+Beispielwerte: Kurs 50.000 €, Intervall 2 %, Ziel 4 %, Abstand 0,5 %.
+
+1. **Kauf:** Der Bot setzt eine Limit-Kauforder bei etwa 49.020 € (2 % unter dem Kurs). Weitere Käufe folgen je 2 % tiefer, bis `N_OPEN_BUY_ORDERS` erreicht ist.
+2. **Füllung:** Wird ein Kauf vollständig ausgeführt, speichert der Bot die Position mit Einstiegskurs und Menge. Es wird **keine** Verkaufsorder angelegt.
+3. **Aktivierung:** Erreicht der Kurs 4 % über dem Einstieg (hier etwa 50.980 €), legt der Bot für genau diese Position eine native Trailing-Stop-Verkaufsorder an. Der Trigger folgt dem höchsten Kurs nach Annahme der Order, abzüglich 0,5 %.
+4. **Verkauf:** Fällt der Kurs um den Abstand vom Hoch, verkauft Kraken zum Marktpreis. Dreht der Kurs direkt nach dem Ziel um, kann der Verkauf unter +4 % liegen (etwa bei +3,5 %). Gebühren kommen hinzu.
+5. **Folgekauf:** Nach vollständig bestätigtem Verkauf platziert der Bot genau einen neuen Kauf über die GridHODL-Logik.
+
+Bei mehreren Positionen läuft jede Position unabhängig: eigenes Ziel, eigene Trailing-Order.
+
+## Schnellstart unter Windows (PowerShell)
+
+Dieser Abschnitt führt dich von einem frischen Rechner bis zum laufenden Bot. Kopiere nur die Befehle in den Codeblöcken, nicht die Erklärungen daneben. Zeilen mit `#` sind Kommentare.
+
+### 0. Voraussetzungen
+
+- Windows mit PowerShell, ein Rechner, der durchläuft (Energiesparmodus und Standby aus).
+- Ein Kraken-Konto mit freiem Guthaben in der Quotewährung. Plane mindestens den Betrag von `MAX_INVESTMENT` plus Gebühren ein.
+- Optional ein Telegram-Konto für Statusmeldungen.
+
+### 1. Git und Docker Desktop installieren
+
+PowerShell als Administrator öffnen:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Docker.DockerDesktop -e
 ```
 
-## 🛠 Configuration
+Rechner neu starten, Docker Desktop öffnen, Lizenz bestätigen und warten, bis die Engine läuft. Danach eine **neue** PowerShell öffnen und prüfen:
 
-The most important configuration options are shown in the table below. The
-infinity-grid leverages [click](https://click.palletsprojects.com/en/stable)'s
-`auto_envvar_prefix` to map environment variables to command-line options,
-flags, and inputs. The complete list of options available can be obtained by
-running `infinity-grid --help` or `infinity-grid run --help`.
+```powershell
+git --version
+docker version
+docker compose version
+```
 
-| Variable                               | Type               | Description                                                                                                                                                                                                                                                                                                    |
-| -------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `INFINITY_GRID_API_PUBLIC_KEY`         | `str`              | The API public key provided by the exchange.                                                                                                                                                                                                                                                                   |
-| `INFINITY_GRID_API_SECRET_KEY`         | `str`              | The API secret key provided by the exchange.                                                                                                                                                                                                                                                                   |
-| `INFINITY_GRID_RUN_EXCHANGE`           | `str`              | The exchange to trade on.                                                                                                                                                                                                                                                                                      |
-| `INFINITY_GRID_RUN_NAME`               | `str`              | The name of the instance. Can be any name that is used to differentiate between instances of the infinity-grid.                                                                                                                                                                                                |
-| `INFINITY_GRID_RUN_USERREF`            | `int`              | A reference number to identify the algorithms's orders. This can be a timestamp or any integer number. **Use different userref's for different algorithms!**                                                                                                                                                   |
-| `INFINITY_GRID_BOT_VERBOSE`            | `int`/(`-v`,`-vv`) | Enable verbose logging.                                                                                                                                                                                                                                                                                        |
-| `INFINITY_GRID_RUN_BASE_CURRENCY`      | `str`              | The base currency e.g., `BTC` or `AVAX`.                                                                                                                                                                                                                                                                       |
-| `INFINITY_GRID_RUN_QUOTE_CURRENCY`     | `str`              | The quote currency e.g., `USD` or `EUR`.                                                                                                                                                                                                                                                                       |
-| `INFINITY_GRID_RUN_AMOUNT_PER_GRID`    | `float`            | The amount to use per grid interval e.g., `100` (USD).                                                                                                                                                                                                                                                         |
-| `INFINITY_GRID_RUN_INTERVAL`           | `float`            | The interval between orders e.g., `0.04` to have 4 % intervals.                                                                                                                                                                                                                                                |
-| `INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS`  | `int`              | The number of concurrent open buy orders e.g., `5`. The number of always open buy positions specifies how many buy positions should be open at the same time. If the interval is defined to 2%, a number of 5 open buy positions ensures that a rapid price drop of almost 10% that can be caught immediately. |
-| `INFINITY_GRID_RUN_MAX_INVESTMENT`     | `str`              | The maximum investment amount, e.g. `1000` USD.                                                                                                                                                                                                                                                                |
-| `INFINITY_GRID_RUN_FEE`                | `float`            | A custom fee percentage, e.g. `0.0026` for 0.26 % fee.                                                                                                                                                                                                                                                         |
-| `INFINITY_GRID_RUN_STRATEGY`           | `str`              | The trading strategy (e.g., `GridHODL`, `GridSell`, `SWING`, or `cDCA`).                                                                                                                                                                                                                                       |
-| `INFINITY_GRID_RUN_DRY_RUN`            | `bool`             | Enable dry-run mode (no actual trades).                                                                                                                                                                                                                                                                        |
-| `INFINITY_GRID_RUN_SKIP_PRICE_TIMEOUT` | `bool`             | Skip checking if there was a price update in the last 10 minutes. By default, the bot will exit if no recent price data is available. This might be useful for assets that aren't traded that often.                                                                                                           |
-| `INFINITY_GRID_RUN_TELEGRAM_TOKEN`     | `str`              | The Telegram bot token for notifications.                                                                                                                                                                                                                                                                      |
-| `INFINITY_GRID_RUN_TELEGRAM_CHAT_ID`   | `str`              | The Telegram chat ID for notifications.                                                                                                                                                                                                                                                                        |
-| `INFINITY_GRID_RUN_TELEGRAM_THREAD_ID` | `str`              | The Telegram thread ID for notifications.                                                                                                                                                                                                                                                                      |
-| `INFINITY_GRID_RUN_DB_USER`            | `str`              | The PostgreSQL database user.                                                                                                                                                                                                                                                                                  |
-| `INFINITY_GRID_RUN_DB_NAME`            | `str`              | The PostgreSQL database name.                                                                                                                                                                                                                                                                                  |
-| `INFINITY_GRID_RUN_DB_PASSWORD`        | `str`              | The PostgreSQL database password.                                                                                                                                                                                                                                                                              |
-| `INFINITY_GRID_RUN_DB_HOST`            | `str`              | The PostgreSQL database host.                                                                                                                                                                                                                                                                                  |
-| `INFINITY_GRID_RUN_DB_PORT`            | `int`              | The PostgreSQL database port.                                                                                                                                                                                                                                                                                  |
-| `INFINITY_GRID_RUN_SQLITE_FILE`        | `str`              | The path to a local SQLite database file, e.g., `/path/to/sqlite.db`, will be created if it does not exist. If a SQLite database is used, the PostgreSQL database configuration is ignored.                                                                                                                    |
+Alle drei Befehle müssen eine Version anzeigen. `docker version` darf bei `Server` keinen Fehler melden. Fehlt WSL2, bietet Docker Desktop die Installation an.
 
-<a name="monitoring"></a>
+### 2. Kraken-API-Schlüssel anlegen
 
-## 📡 Monitoring
+In Kraken unter **Einstellungen → API → Schlüssel erstellen** einen **eigenen** Schlüssel für diesen Bot anlegen.
 
-Trades as well as open positions can be monitored at the exchanges', where they
-can also be managed. Keep in mind that canceling via UI is possible, but placing
-orders that the algorithm will manage is not possible, as it only manages orders
-that it has placed, e.g. for the Kraken Crypto Asset exchange at
-https://pro.kraken.com.
+| Zweck | Rechte aktivieren |
+| --- | --- |
+| Dry-Run (keine Orders) | `Query Funds`, `Query Open Orders & Trades`, `Query Closed Orders & Trades`, `Access WebSocket API` |
+| Live-Betrieb | zusätzlich `Create & Modify Orders` und `Cancel/Close Orders` |
 
-<div align="center">
-  <figure>
-    <img
-    src="doc/_static/images/kraken_dashboard.png?raw=true"
-    alt="Required API key permissions"
-    style="background-color: white; border-radius: 7px">
-    <figcaption>Figure 3: Monitoring orders via Kraken's web UI</figcaption>
-  </figure>
-</div>
+**Auszahlungsrechte (`Withdraw Funds`) bleiben immer aus.** Eine IP-Beschränkung des Schlüssels ist empfehlenswert. Verwende pro Bot einen eigenen Schlüssel und trage Schlüssel nie in Dateien, Git oder Chats ein.
 
-Additionally, the algorithm can be configured to send notifications regarding
-the current state of the algorithm via Telegram Bots (see
-[Preparation](#preparation)).
+### 3. Telegram einrichten (optional)
 
-<div align="center">
-  <figure>
-    <img
-    src="doc/_static/images/telegram_update.png?raw=true"
-    alt="Required API key permissions"
-    style="background-color: white; border-radius: 7px; height: 500px">
-    <figcaption>Figure 4: Monitoring orders and trades via Telegram</figcaption>
-  </figure>
-</div>
+1. In Telegram bei `@BotFather` den Befehl `/newbot` ausführen und den Token privat speichern.
+2. Deinem neuen Bot **einmal `/start` schreiben**, sonst darf er dir nicht antworten.
+3. Token und Chat-ID in PowerShell setzen und testen (die Werte gelten nur in diesem Fenster):
 
-## 🚨 Troubleshooting
+```powershell
+$s = Read-Host 'Telegram Bot Token' -AsSecureString
+$t = [System.Net.NetworkCredential]::new('', $s).Password.Trim().Trim('"').Trim("'")
+if ($t -like 'bot*') { $t = $t.Substring(3) }
+$env:INFINITY_GRID_RUN_TELEGRAM_TOKEN = $t
+try { (Invoke-RestMethod "https://<scrubbed-url-domain>/bot$t/getMe").result | Select-Object id, username } catch { 'Token ungueltig: ' + $_.ErrorDetails.Message }
 
-- Only use release versions of the `infinity-grid` algorithm. The `master` and
-  other branches might contain unstable code! Also pin the the dependencies used
-  in order to avoid unexpected behavior.
-- Check the **permissions of your API keys** and the required permissions on the
-  respective endpoints of your chosen exchange.
-- If you get some Cloudflare or **rate limit errors**, please check your tier
-  level on your exchange and maybe apply for a higher rank if required.
-- **Use different API keys for different algorithms**, because the nonce
-  calculation is based on timestamps and a sent nonce must always be the highest
-  nonce ever sent of that API key. Having multiple algorithms using the same
-  keys will result in invalid nonce errors.
-- Exchanges often have **maintenance windows**. Please check the status page of
-  your exchange for more information.
-- When encountering errors like "Could not find order '...'. Retry 3/3 ...",
-  this might be due to the **exchange API being slow**. The algorithm will retry
-  the request up to three times before raising an exception. If the order is
-  still not available, just restart the algorithm - or let this be handled by
-  Docker compose to restart the container automatically. Then the order will
-  most probably be found.
-- Always use unique user reference keys/numbers for each trading bot instance.
-  The algorithm will know what orders to handle based on passed user reference
-  numbers and selected trading pair.
+# Chat-ID anzeigen (nach /start an den Bot)
+(Invoke-RestMethod "https://<scrubbed-url-domain>/bot$t/getUpdates").result | ForEach-Object { $_.message.chat.id } | Select-Object -Unique
 
-## 📈 Backtesting
+$env:INFINITY_GRID_RUN_TELEGRAM_CHAT_ID = (Read-Host 'Chat-ID (nur die Zahl)').Trim()
+try { Invoke-RestMethod -Method Post -Uri "https://<scrubbed-url-domain>/bot$t/sendMessage" -Body @{ chat_id = $env:INFINITY_GRID_RUN_TELEGRAM_CHAT_ID; text = 'Test vom Bot' } | Out-Null; 'Telegram OK' } catch { 'Telegram-Fehler: ' + $_.ErrorDetails.Message }
+```
 
-There are currently no backtesting mechanisms implemented. This will be added
-soon.
+Fehlermeldung `404 Not Found` bedeutet: Der Token ist falsch. `chat not found` bedeutet: Chat-ID falsch oder dem Bot wurde noch nie geschrieben.
 
-<a name="versioning"></a>
+### 4. Code herunterladen
 
-## 📝 Versioning
+```powershell
+git clone https://<scrubbed-url-domain>/xendetor/infinity-grid.git C:\Users\$env:USERNAME\infinity-grid
+cd C:\Users\$env:USERNAME\infinity-grid
+git log -1 --format='%h %s'
+```
 
-This project follows the principles of [semantic
-versioning](https://semver.org/) (`v<Major>.<Minor>.<Patch>`). Here's what each
-part signifies:
+Für reproduzierbare Läufe kannst du zusätzlich einen getesteten Commit auschecken (`git checkout <SHA>`). Der Standardbranch enthält die neue Strategie.
 
-- **Major**: This denotes significant changes that may introduce new features or
-  modify existing ones. It's possible for these changes to be breaking, meaning
-  backward compatibility is not guaranteed. To avoid unexpected behavior, it's
-  advisable to specify at least the major version when pinning dependencies.
-- **Minor**: This level indicates additions of new features or extensions to
-  existing ones. Typically, these changes do not break existing implementations.
-- **Patch**: Here, you'll find bug fixes, documentation updates, and changes
-  related to continuous integration (CI). These updates are intended to enhance
-  stability and reliability without altering existing functionality.
+### 5. Handelswerte prüfen
+
+Alle Werte stehen in `docker-compose.yaml` unter `services.infinity-grid.environment`. Die mitgelieferten Werte sind ein Beispiel, keine Empfehlung:
+
+| Wert | Beispiel |
+| --- | --- |
+| Paar | BTC / EUR |
+| Betrag pro Order | 10 |
+| Offene Kauforders | 5 |
+| Investitionslimit | 70 |
+| Grid-Intervall | 0,02 (2 %) |
+| Gewinnziel / Trailing-Abstand | 4,0 % / 0,5 % |
+
+Bearbeite die Datei mit `notepad .\docker-compose.yaml`, falls du etwas ändern willst. Prüfe vor echtem Handel Mindestmenge (`ordermin`), Mindestwert (`costmin`) und Gebühren des Paares bei Kraken.
+
+### 6. Zuerst im Dry-Run testen (keine Orders)
+
+Der Standard ist `command: ["dry-run"]`. Setze Kraken-Schlüssel (Schritt 2, nur Leserechte plus WebSocket) und starte:
+
+```powershell
+$env:INFINITY_GRID_API_PUBLIC_KEY = (Read-Host 'Kraken API Key').Trim()
+$k = Read-Host 'Kraken API Secret' -AsSecureString
+$env:INFINITY_GRID_API_SECRET_KEY = [System.Net.NetworkCredential]::new('', $k).Password.Trim()
+
+docker compose -p ig-dry up -d --build
+docker compose -p ig-dry logs -f infinity-grid
+```
+
+Im Log sollten Ticker-Abonnement und `Algorithm is ready to trade!` erscheinen. Der Dry-Run legt keine Orders an und simuliert keine Füllungen. Beenden mit `Strg+C` (nur die Loganzeige) und dann:
+
+```powershell
+docker compose -p ig-dry down
+```
+
+### 7. Live-Betrieb starten
+
+Der Live-Betrieb legt **echte Orders** an. Nutze dafür ein eigenes Compose-Projekt (frische Datenbank) und den Schlüssel mit Handelsrechten.
+
+```powershell
+# Modus in der Compose-Datei auf live stellen und prüfen
+(Get-Content docker-compose.yaml -Raw) -replace 'command: \["dry-run"\]','command: ["live"]' | Set-Content docker-compose.yaml -Encoding ascii -NoNewline
+Select-String -Path docker-compose.yaml -Pattern 'command:'
+
+# Zugangsdaten nur für diese Sitzung setzen (Schlüssel mit Handelsrechten)
+$env:INFINITY_GRID_API_PUBLIC_KEY = (Read-Host 'Kraken API Key').Trim()
+$k = Read-Host 'Kraken API Secret' -AsSecureString
+$env:INFINITY_GRID_API_SECRET_KEY = [System.Net.NetworkCredential]::new('', $k).Password.Trim()
+# (Telegram-Variablen aus Schritt 3 müssen im selben Fenster gesetzt sein)
+
+# Starten und Log ansehen
+docker compose -p ig-live-btc-eur up -d --build
+docker compose -p ig-live-btc-eur logs -f infinity-grid
+```
+
+`Select-String` muss `command: ["live"]` zeigen. Erwartet im Log: `LIVE native trailing enabled ...` und `Algorithm is ready to trade!`. In Kraken erscheinen unter **Offene Orders** die gestaffelten Limit-Käufe, aber noch keine Verkaufsorder. In Telegram kommt die erste Statusmeldung mit `LIVE`.
+
+### 8. Automatischer Neustart (optional)
+
+Standardmäßig startet der Container nur nach einem Absturz neu (bis zu 5 Mal). Für einen Start auch nach Neustart von Docker oder Rechner:
+
+```powershell
+docker ps -a --format '{{.Names}}  {{.Status}}'
+docker update --restart unless-stopped ig-live-btc-eur-infinity-grid-1
+docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' ig-live-btc-eur-infinity-grid-1
+```
+
+Zusätzlich in Docker Desktop **Start Docker Desktop when you sign in** aktivieren. Zurücknehmen:
+
+```powershell
+docker update --restart no ig-live-btc-eur-infinity-grid-1
+```
+
+Hinweis: Die Zugangsdaten sind im Container hinterlegt und für Benutzer mit Docker-Zugriff lesbar. Ein späteres `docker compose up` in einer Sitzung ohne gesetzte Variablen erzeugt den Container mit Platzhaltern neu und der Bot bricht mit Exit-Code 78 ab. Zum erneuten Starten eines vorhandenen Containers nutze `docker start <Name>`.
+
+## Konfiguration
+
+Alle Optionen kommen über Umgebungsvariablen (`docker-compose.yaml`). Die vollständige Liste liefert `infinity-grid run --help`.
+
+**Neu in diesem Fork**
+
+| Variable | Bedeutung | Standard |
+| --- | --- | --- |
+| `INFINITY_GRID_RUN_STRATEGY` | `GridHODL_DynamicTrailing` wählt die neue Strategie | – |
+| `INFINITY_GRID_RUN_PROFIT_TARGET_PERCENT` | Gewinnziel in Prozent, ab dem der Trailing-Stop angelegt wird | `4.0` |
+| `INFINITY_GRID_RUN_TRAILING_DISTANCE_PERCENT` | Abstand des Trailing-Stops vom Hoch in Prozent (zwischen 0 und 100) | `0.5` |
+| `INFINITY_GRID_TRAILING_STATUS_INTERVAL_SECONDS` | Sekunden zwischen den Telegram-Statusmeldungen, `0` schaltet sie ab (Minimum 60) | `3600` |
+| `INFINITY_GRID_TRAILING_LIVE_ORDERS` | Wird **nur** vom Live-Zweig des Compose-Entrypoints gesetzt. Nicht manuell setzen. | – |
+
+**Wichtige Optionen des Original-Bots**
+
+| Variable | Bedeutung |
+| --- | --- |
+| `INFINITY_GRID_API_PUBLIC_KEY` / `INFINITY_GRID_API_SECRET_KEY` | Kraken-API-Schlüssel (aus der Shell, nicht in die Datei schreiben) |
+| `INFINITY_GRID_RUN_EXCHANGE` | Börse, aktuell `Kraken` |
+| `INFINITY_GRID_RUN_NAME` | Name der Instanz |
+| `INFINITY_GRID_RUN_USERREF` | Positive Ganzzahl zur Kennzeichnung der Orders. Pro Bot eindeutig. |
+| `INFINITY_GRID_RUN_BASE_CURRENCY` / `INFINITY_GRID_RUN_QUOTE_CURRENCY` | Handelspaar, z. B. `BTC` / `EUR` |
+| `INFINITY_GRID_RUN_AMOUNT_PER_GRID` | Betrag pro Kauf in der Quotewährung |
+| `INFINITY_GRID_RUN_INTERVAL` | Abstand zwischen den Orders, `0.02` entspricht 2 % |
+| `INFINITY_GRID_RUN_N_OPEN_BUY_ORDERS` | Anzahl gleichzeitig offener Kauforders |
+| `INFINITY_GRID_RUN_MAX_INVESTMENT` | Obergrenze des verwalteten Investments |
+| `INFINITY_GRID_RUN_FEE` | Eigene Gebühr (Bruchteil, z. B. `0.0026`) für die Mengenberechnung |
+| `INFINITY_GRID_RUN_TELEGRAM_TOKEN` / `..._CHAT_ID` / `..._THREAD_ID` | Telegram-Benachrichtigungen (in Compose als Durchreichung aus der Shell ohne Wert) |
+| `INFINITY_GRID_RUN_DB_*` / `INFINITY_GRID_RUN_SQLITE_FILE` | Datenbank (PostgreSQL oder SQLite) |
+| `INFINITY_GRID_RUN_SKIP_PRICE_TIMEOUT` | Beendet den Bot nicht, wenn lange kein Preisupdate kommt (für selten gehandelte Werte) |
+
+Zum Hintergrund: `MAX_INVESTMENT` ist kein Verlustlimit und kein kontoweites Limit. Der Bot kauft nur, solange Engagement plus eine weitere Order samt Gebühr unter dem Wert bleibt. Bei 10 € pro Order und `MAX_INVESTMENT: 70` bedeutet das in der Praxis bis zu 6 gleichzeitig gebundene Einheiten.
+
+## Betrieb
+
+```powershell
+docker compose -p ig-live-btc-eur ps                              # Status
+docker compose -p ig-live-btc-eur logs --tail 100 infinity-grid   # letzte Logzeilen
+docker compose -p ig-live-btc-eur stop infinity-grid              # Bot anhalten
+```
+
+- **Anhalten storniert nichts bei Kraken.** Offene Kauforders und laufende Trailing-Verkäufe bleiben dort aktiv. Einzelne Orders storniert du in Kraken.
+- **Nie** `docker compose ... down --volumes` ausführen. Das löscht die Positionsdatenbank.
+- Eine Statusmeldung in Telegram bestätigt nach jedem Start, dass der Bot läuft.
+- Der Bot verwaltet nur Orders, die er selbst angelegt hat. Verkäufe und Folgekäufe erkennt er an der Client-Order-ID.
+- Der Metrik-Endpunkt `http://<scrubbed-url-domain>/status%60 meldet den Zustand `RUNNING` und dient dem Container-Healthcheck.
+
+## Sicherheitsmechanismen
+
+- **Zwei Schlüssel für echte Orders:** Es werden nur dann Orders gesendet, wenn der Bot ohne `--dry-run` läuft **und** `INFINITY_GRID_TRAILING_LIVE_ORDERS=enabled` gesetzt ist. Diese Variable setzt ausschließlich der `live`-Zweig des Compose-Entrypoints, nachdem er echte API-Schlüssel gefunden hat.
+- **Dry-Run ist Standard.** Leere, unbekannte oder zusätzliche Argumente beendet der Entrypoint mit Exit-Code 64. Fehlende Schlüssel im Live-Modus beenden ihn mit Exit-Code 78.
+- **Keine blinde Wiederholung:** Eine verlorene Antwort oder nicht gefundene Order gilt nicht als nie angenommen. Der Bot bleibt dann im Zustand `UNKNOWN`, sendet keine Ersatzorder und gleicht mit Kraken ab. Das Raster pausiert währenddessen.
+- **Keine Doppelzählung:** Wiederholte oder verspätete Ereignisse zählen gefüllte Mengen nur einmal.
+- **Teilfüllung ist kein Verkauf:** Folgekäufe entstehen erst nach vollständig bestätigter Ausführung. Ein beendeter Verkauf mit Restmenge wird gemeldet und nicht automatisch ersetzt.
+- **Kein lokaler Marktverkauf:** Native Verkaufsereignisse laufen nie durch den normalen GridHODL-Verkaufspfad.
+- **Startprüfung der Mindestmenge** (siehe Funktionen).
+- **Keine Geheimnisse in Dateien:** Schlüssel und Telegram-Token werden nur aus der Shell durchgereicht.
+
+## Fehlersuche
+
+| Meldung / Symptom | Ursache und Lösung |
+| --- | --- |
+| `Live mode requires a real Kraken API ...` (Exit 78) | Die Schlüssel fehlen im selben PowerShell-Fenster. Schritt 7 wiederholen. |
+| `Live start refused ... ordermin` | Betrag pro Order zu klein. Die Meldung nennt den nötigen Mindestbetrag. |
+| Fehler zu Berechtigungen | In Kraken das fehlende Recht aktivieren (siehe Schritt 2). |
+| Docker-Verbindungsfehler | Docker Desktop läuft nicht oder die Engine ist noch nicht bereit. |
+| Telegram: `404 Not Found` | Token falsch (Leerzeichen, Anführungszeichen oder Präfix `bot`). |
+| Telegram: `chat not found` | Chat-ID falsch oder dem Bot nie `/start` geschrieben. |
+| Keine Statusmeldung nach dem Start | Telegram-Variablen im selben Fenster setzen und den Container neu erstellen. Das Log zeigt, ob Telegram abgelehnt hat. |
+| `Could not find order ... Retry 3/3` | Kraken antwortet langsam. Container neu starten, der Abgleich findet die Order danach. |
+| Mehrere Bots mit demselben Schlüssel | Fehler `Invalid nonce`. Pro Bot einen eigenen API-Schlüssel und eine eigene `USERREF` verwenden. |
+
+## Weitere Strategien
+
+Die ursprünglichen Strategien bleiben unverändert wählbar. Ausführliche Erklärungen stehen in der [Dokumentation des Originalprojekts](https://<scrubbed-url-domain>/en/stable/).
+
+| `INFINITY_GRID_RUN_STRATEGY` | Kurzbeschreibung |
+| --- | --- |
+| `GridHODL` | Käufe unter dem Kurs. Nach jedem Kauf folgt ein Verkauf mit festem Aufschlag, wobei ein Teil der Basiswährung angesammelt wird. |
+| `GridSell` | Wie GridHODL, verkauft aber je Zyklus die komplette gekaufte Menge. |
+| `SWING` | GridHODL-Variante, die bei steigenden Kursen auch vorhandene Bestände verkaufen kann. Mit Vorsicht verwenden. |
+| `cDCA` | Gestaffelte Käufe bei festen Kursintervallen, keine Verkäufe. |
+| `GridHODL_DynamicTrailing` | Neu: Käufe wie GridHODL, Verkauf über nativen Kraken-Trailing-Stop ab Gewinnziel. |
+
+## Tests und CI
+
+Auf jedem Push in den Entwicklungsbranch laufen GitHub-Actions-Checks ohne Zugang zu Kraken:
+
+- **Full Regression** und **Trailing Regression**: komplette Testsuite sowie gezielte Trailing-Tests.
+- **Compose-Smoke-Test**: baut das Image und prüft den Entrypoint offline (Dry-Run, Live-Sperre, Exit-Codes 64 und 78, Live-Markierung).
+- **PostgreSQL-Neustartzyklus**: echte Strategie und echte PostgreSQL, Kraken wird simuliert. Abgedeckt sind Aktivierung bei +4 %, Trailing-Offset `+0.5%`, Teil- und Doppelfüllungen, verlorene Bestätigungen, Neustarts, genau ein Folgekauf sowie ein Szenario mit fünf Positionen und 70-€-Limit.
+
+Zusätzlich liegt ein schreibgeschützter Kraken-Verbindungstest in `scripts/kraken_readonly_preflight.py` (siehe `doc/trailing-live-preflight.md`). Er ruft weder `AddOrder` noch `CancelOrder` auf.
+
+## Bekannte Grenzen
+
+- Es gibt **keinen automatisierten Test gegen die echte Kraken-API**. Die Kraken-Seite ist in den Tests simuliert.
+- **Kein Stop-Loss.** Positionen werden bis zum Gewinnziel gehalten.
+- Ein Trailing-Stop wird zum Marktpreis ausgeführt. Der Erlös kann unter dem Ziel liegen, und es fallen Gebühren an.
+- Wird eine Kauforder nach einer Teilfüllung storniert, wird die Restmenge nicht per Trailing verkauft. Der Bot meldet nur eine Warnung.
+- Der Bot verwaltet ein Handelspaar pro Prozess. Für weitere Paare eigenes Compose-Projekt, eigene `USERREF` und eigenen API-Schlüssel verwenden.
+- Ein Container-Stopp storniert keine bei Kraken liegenden Orders.
+
+## Herkunft und Lizenz
+
+Der Bot und die ursprünglichen Strategien stammen von [Benjamin T. Schwertfeger](https://<scrubbed-url-domain>/btschwertfeger/infinity-grid). Die Strategie `GridHODL_DynamicTrailing`, die Compose-Betriebsmodi, die Telegram-Statusmeldung und die zugehörigen Tests wurden in diesem Fork ergänzt. Die Änderungen gegenüber dem Stand des Forks vor der Erweiterung stehen im [CHANGELOG](CHANGELOG.md). Die Lizenzbedingungen stehen in der Datei `LICENSE`.
