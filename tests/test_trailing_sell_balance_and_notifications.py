@@ -133,15 +133,16 @@ def test_other_unsafe_submission_errors_still_propagate():
         strategy._submit_triggered_sells()
 
 
-def test_started_trailing_sale_is_announced():
+def test_started_trailing_sale_is_announced_with_its_buy_order():
     strategy = _strategy([_position()])
     strategy._trailing_market.submit_armed_sell.return_value = "OTRAIL-1"
     strategy._submit_triggered_sells()
     (message,) = _messages(strategy)
     assert "Trailing-Verkauf aktiv" in message
-    assert "OTRAIL-1" in message
+    assert "Kauf-Order » buy-1" in message
+    assert "Verkaufs-Order » OTRAIL-1" in message
     assert "0.00023133 BTC" in message
-    assert "+0.5 %" in message
+    assert "Abstand » 0.5 %" in message
 
 
 def test_nothing_is_announced_when_nothing_was_submitted():
@@ -171,10 +172,11 @@ def test_every_confirmed_buy_is_announced_with_the_trailing_target():
         strategy._orderbook_table.remove.assert_called_once_with(filters={"txid": txid})
         (message,) = _messages(strategy)
         assert "Kauf bestätigt" in message
+        assert f"Kauf-Order » {txid}" in message
         assert "43000.00 EUR" in message
         assert "0.00023133 BTC" in message
-        assert "44720.00 EUR (+4.0 %)" in message
-        assert "0.5 %" in message
+        assert "Wartet auf Trailing-Start » 44720.00 EUR (+4 %)" in message
+        assert "Trailing-Abstand » 0.5 %" in message
 
 
 def test_an_already_registered_buy_does_not_repeat_the_message():
@@ -207,13 +209,16 @@ def _sold_strategy(registered=True):
     return strategy, order
 
 
-def test_a_completed_sale_is_announced_with_the_result():
+def test_a_completed_sale_names_its_buy_order_and_the_exact_gain():
     strategy, order = _sold_strategy()
     strategy._reconcile_confirmed_sells(order)
     (message,) = _messages(strategy)
     assert "Trailing-Verkauf ausgeführt" in message
-    assert "45300.00 EUR" in message
-    assert "+5.35 %" in message
+    assert "Kauf-Order » buy-1" in message
+    assert "Verkaufs-Order » S1" in message
+    assert "Kaufpreis » 43000.00 EUR" in message
+    assert "Verkaufspreis » 45300.00 EUR" in message
+    assert "Gewinn » +5.35 % (+0.53 EUR, brutto, vor Gebühren)" in message
 
 
 def test_a_completed_sale_is_not_announced_twice():
