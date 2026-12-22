@@ -12,7 +12,10 @@ from infinity_grid.exceptions import BotStateError
 from infinity_grid.infrastructure.dynamic_trailing import DynamicTrailingRepository
 from infinity_grid.models.exchange import OrderInfoSchema
 from infinity_grid.strategies.dynamic_trailing_service import DynamicTrailingService
-from infinity_grid.strategies.dynamic_trailing_native import DynamicTrailingNativeGateway
+from infinity_grid.strategies.dynamic_trailing_native import (
+    DynamicTrailingNativeGateway,
+    InsufficientNativeSellBalance,
+)
 from infinity_grid.strategies.trailing_followup import FollowupBuyHandoff
 from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
@@ -21,6 +24,11 @@ from infinity_grid.strategies.trailing_order_reference import trailing_client_or
 from infinity_grid.strategies.trailing_status import build_status_message, status_interval_seconds
 
 LOG = getLogger(__name__)
+
+# A sell that cannot be sent yet (not enough free coins) is retried at this pace
+# instead of crashing the bot; the warning in Telegram is repeated at most hourly.
+SELL_RETRY_SECONDS = 60.0
+SELL_WARN_SECONDS = 3600.0
 
 
 class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
@@ -33,6 +41,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._next_recovery_check = 0.0
         self._status_interval = status_interval_seconds()
         self._next_status_at = None
+        self._sell_retry_at = {}
+        self._sell_warned_at = {}
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
         if self._config.dry_run:
@@ -52,12 +62,107 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         entry_price = Decimal(str(order.price))
         if not entry_price.is_finite() or entry_price <= 0:
             raise ValueError("Invalid confirmed buy price")
-        self._trailing_service.register_filled_buy(
+        created = self._trailing_service.register_filled_buy(
             buy_txid=txid_to_delete, entry_price=entry_price, executed_volume=volume,
             target_percent=Decimal(str(self._config.profit_target_percent)),
             trail_percent=Decimal(str(self._config.trailing_distance_percent)),
         )
         self._orderbook_table.remove(filters={"txid": txid_to_delete})
+        if created:
+            self._notify_buy_confirmed(entry_price, volume)
+
+    # ------------------------------------------------------------------
+    # Telegram messages for the trailing lifecycle. They are sent after the
+    # state was stored and a failure here never affects trading.
+    def _notify(self, build):
+        try:
+            self._event_bus.publish("notification", data={"message": build()})
+        except Exception:
+            LOG.exception("Notification failed; trading is not affected")
+
+    def _label(self):
+        return f"{self._config.name} ({self._config.base_currency}/{self._config.quote_currency})"
+
+    def _notify_buy_confirmed(self, entry_price, volume):
+        def build():
+            target_percent = Decimal(str(self._config.profit_target_percent))
+            target = entry_price * (Decimal(1) + target_percent / Decimal(100))
+            return (
+                f"✅ Kauf bestätigt: {self._label()}"
+                f"\n├ Preis » {entry_price:.2f} {self._config.quote_currency}"
+                f"\n├ Menge » {volume:f} {self._config.base_currency}"
+                f"\n├ Trailing-Start » {target:.2f} {self._config.quote_currency}"
+                f" (+{target_percent} %)"
+                f"\n└ Trailing-Abstand » {self._config.trailing_distance_percent} %"
+            )
+        self._notify(build)
+
+    def _notify_trailing_started(self, position, txid):
+        def build():
+            ticker = getattr(self, "_ticker", None)
+            return (
+                f"📈 Trailing-Verkauf aktiv: {self._label()}"
+                f"\n├ Kraken-Order » {txid}"
+                f"\n├ Menge » {position.sell.requested_volume:f} {self._config.base_currency}"
+                f"\n├ Einstieg » {position.trailing.entry_price:.2f} {self._config.quote_currency}"
+                f"\n├ Abstand » +{position.trailing.trail_percent} %"
+                f"\n└ Kurs » {ticker if ticker else 'n/a'} {self._config.quote_currency}"
+            )
+        self._notify(build)
+
+    def _notify_sell_completed(self, position, order, volume):
+        def build():
+            price = Decimal(str(order.price))
+            entry = position.trailing.entry_price
+            lines = [
+                f"💰 Trailing-Verkauf ausgeführt: {self._label()}",
+                f"├ Menge » {volume:f} {self._config.base_currency}",
+            ]
+            if price > 0:
+                lines.append(f"├ Verkaufspreis » {price:.2f} {self._config.quote_currency}")
+                change = (price / entry - 1) * 100
+                lines.append(f"├ Einstieg » {entry:.2f} {self._config.quote_currency}")
+                lines.append(f"└ Ergebnis » {change:+.2f} % (brutto, ohne Gebühren)")
+            else:
+                lines.append(f"└ Einstieg » {entry:.2f} {self._config.quote_currency}")
+            return "\n".join(lines)
+        self._notify(build)
+
+    def _notify_followup_buy(self, price):
+        self._notify(lambda: (
+            f"🛒 Folgekauf gesetzt: {self._label()}"
+            f"\n├ Preis » {float(price):.2f} {self._config.quote_currency}"
+            f"\n└ Betrag » {self._config.amount_per_grid} {self._config.quote_currency}"
+        ))
+
+    def _warn_if_unrecognized_buy(self, order):
+        """Report a filled buy that the grid base class would silently ignore.
+
+        Orders without a client order ID follow the plain userref rule. An ID
+        that matches no claimed follow-up is not tracked and thus not sold.
+        """
+        try:
+            if (order is None or order.side != self._exchange_domain.BUY
+                    or order.pair != self._rest_api.rest_altname
+                    or not self._observed_client_id(order)
+                    or self._belongs_to_grid(order)):
+                return
+        except Exception:
+            LOG.exception("Could not classify a filled buy order")
+            return
+        LOG.warning("Filled buy %s has an unknown client order ID and is not tracked", order.txid)
+        self._notify(lambda: (
+            f"⚠️ {self._label()}"
+            f"\n├ Gefüllte Kauforder {order.txid} gehört zu keinem Folgekauf"
+            f"\n└ Sie wird nicht verfolgt, bitte bei Kraken prüfen"
+        ))
+
+    def _timers(self, name):
+        table = getattr(self, name, None)
+        if table is None:
+            table = {}
+            setattr(self, name, table)
+        return table
 
     def _client_id(self, side, txid):
         return trailing_client_order_id(side, self._config.userref, txid)
@@ -214,11 +319,46 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                 allow_live_orders=self._live_orders_enabled(),
             )
         for position, _ in self._trailing_repository.list_positions():
-            if position.sell.phase is SellPhase.TRIGGERED:
-                if not self._trailing_market.allow_live_orders:
-                    LOG.warning("Native trailing %s armed; live orders locked", position.trailing.buy_txid)
-                    continue
-                self._trailing_market.submit_armed_sell(position.trailing.buy_txid)
+            if position.sell.phase is not SellPhase.TRIGGERED:
+                continue
+            buy_txid = position.trailing.buy_txid
+            if not self._trailing_market.allow_live_orders:
+                LOG.warning("Native trailing %s armed; live orders locked", buy_txid)
+                continue
+            retry_at = self._timers("_sell_retry_at")
+            if monotonic() < retry_at.get(buy_txid, 0.0):
+                continue
+            try:
+                txid = self._trailing_market.submit_armed_sell(buy_txid)
+            except InsufficientNativeSellBalance as exc:
+                # Nothing was sent, so waiting and retrying is safe and keeps
+                # the bot (and all other positions) running.
+                self._defer_sell(position, exc)
+                continue
+            retry_at.pop(buy_txid, None)
+            if txid:
+                self._notify_trailing_started(position, txid)
+
+    def _defer_sell(self, position, exc):
+        buy_txid = position.trailing.buy_txid
+        now = monotonic()
+        self._timers("_sell_retry_at")[buy_txid] = now + SELL_RETRY_SECONDS
+        LOG.warning(
+            "Native trailing sell for %s deferred: free balance %s, needed %s; retry in %d s",
+            buy_txid, getattr(exc, "available", None), getattr(exc, "needed", None),
+            int(SELL_RETRY_SECONDS),
+        )
+        warned = self._timers("_sell_warned_at")
+        if now - warned.get(buy_txid, float("-inf")) < SELL_WARN_SECONDS:
+            return
+        warned[buy_txid] = now
+        self._notify(lambda: (
+            f"⚠️ Trailing-Verkauf wartet: {self._label()}"
+            f"\n├ Zu wenig freies {self._config.base_currency} für "
+            f"{position.sell.requested_volume:f}"
+            f"\n├ Verfügbar » {getattr(exc, 'available', None)}"
+            f"\n└ Es wurde keine Order gesendet, neuer Versuch in {int(SELL_RETRY_SECONDS)} s"
+        ))
 
     def _register_completed_followups(self):
         for position, _ in self._trailing_repository.list_positions():
@@ -264,6 +404,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             self.new_buy_order(order_price=price, submit=submit)
             if acknowledged is not None:
                 self._followup_buys.complete(sell_txid, acknowledged.txid)
+                self._notify_followup_buy(price)
 
     def _reconcile_confirmed_sells(self, received_order: OrderInfoSchema | None = None):
         for position, _ in self._trailing_repository.list_positions():
@@ -287,7 +428,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                 if volume != intent.requested_volume:
                     raise ValueError("Closed trailing sell has unfilled remainder; manual reconciliation required")
                 if self._trailing_service.reconcile_fill(intent.buy_txid, volume):
-                    self._followup_buys.register(intent.exchange_txid, intent.buy_txid)
+                    if self._followup_buys.register(intent.exchange_txid, intent.buy_txid):
+                        self._notify_sell_completed(position, order, volume)
             elif order.status in (self._exchange_domain.CANCELED, self._exchange_domain.EXPIRED):
                 if volume == intent.requested_volume:
                     raise ValueError("Terminal sell reports full fill; manual reconciliation required")
@@ -343,6 +485,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         if order is not None and self._route_order_outside_grid(order):
             self._process_followup_buys()
             return
+        self._warn_if_unrecognized_buy(order)
         super().handle_filled_order_event(txid)
 
     def _maybe_send_status(self):
