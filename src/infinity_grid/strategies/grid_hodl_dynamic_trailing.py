@@ -21,7 +21,13 @@ from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
 from infinity_grid.strategies.trailing_live_gate import live_orders_enabled
 from infinity_grid.strategies.trailing_order_reference import trailing_client_order_id
-from infinity_grid.strategies.trailing_status import build_status_message, status_interval_seconds
+from infinity_grid.strategies.trailing_status import (
+    build_status_message,
+    buy_confirmed_message,
+    sale_completed_message,
+    status_interval_seconds,
+    trailing_started_message,
+)
 
 LOG = getLogger(__name__)
 
@@ -69,11 +75,12 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         )
         self._orderbook_table.remove(filters={"txid": txid_to_delete})
         if created:
-            self._notify_buy_confirmed(entry_price, volume)
+            self._notify_buy_confirmed(txid_to_delete, entry_price, volume)
 
     # ------------------------------------------------------------------
-    # Telegram messages for the trailing lifecycle. They are sent after the
-    # state was stored and a failure here never affects trading.
+    # Telegram messages for the trailing lifecycle (texts: trailing_status.py).
+    # They are sent after the state was stored and a failure here never
+    # affects trading.
     def _notify(self, build):
         try:
             self._event_bus.publish("notification", data={"message": build()})
@@ -83,50 +90,29 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
     def _label(self):
         return f"{self._config.name} ({self._config.base_currency}/{self._config.quote_currency})"
 
-    def _notify_buy_confirmed(self, entry_price, volume):
-        def build():
-            target_percent = Decimal(str(self._config.profit_target_percent))
-            target = entry_price * (Decimal(1) + target_percent / Decimal(100))
-            return (
-                f"✅ Kauf bestätigt: {self._label()}"
-                f"\n├ Preis » {entry_price:.2f} {self._config.quote_currency}"
-                f"\n├ Menge » {volume:f} {self._config.base_currency}"
-                f"\n├ Trailing-Start » {target:.2f} {self._config.quote_currency}"
-                f" (+{target_percent} %)"
-                f"\n└ Trailing-Abstand » {self._config.trailing_distance_percent} %"
-            )
-        self._notify(build)
+    def _notify_buy_confirmed(self, buy_txid, entry_price, volume):
+        self._notify(lambda: buy_confirmed_message(
+            label=self._label(), buy_txid=buy_txid, entry_price=entry_price, volume=volume,
+            base=self._config.base_currency, quote=self._config.quote_currency,
+            target_percent=self._config.profit_target_percent,
+            trail_percent=self._config.trailing_distance_percent,
+        ))
 
     def _notify_trailing_started(self, position, txid):
-        def build():
-            ticker = getattr(self, "_ticker", None)
-            return (
-                f"📈 Trailing-Verkauf aktiv: {self._label()}"
-                f"\n├ Kraken-Order » {txid}"
-                f"\n├ Menge » {position.sell.requested_volume:f} {self._config.base_currency}"
-                f"\n├ Einstieg » {position.trailing.entry_price:.2f} {self._config.quote_currency}"
-                f"\n├ Abstand » +{position.trailing.trail_percent} %"
-                f"\n└ Kurs » {ticker if ticker else 'n/a'} {self._config.quote_currency}"
-            )
-        self._notify(build)
+        self._notify(lambda: trailing_started_message(
+            label=self._label(), buy_txid=position.trailing.buy_txid, sell_txid=txid,
+            volume=position.sell.requested_volume, entry_price=position.trailing.entry_price,
+            trail_percent=position.trailing.trail_percent,
+            ticker=getattr(self, "_ticker", None),
+            base=self._config.base_currency, quote=self._config.quote_currency,
+        ))
 
     def _notify_sell_completed(self, position, order, volume):
-        def build():
-            price = Decimal(str(order.price))
-            entry = position.trailing.entry_price
-            lines = [
-                f"💰 Trailing-Verkauf ausgeführt: {self._label()}",
-                f"├ Menge » {volume:f} {self._config.base_currency}",
-            ]
-            if price > 0:
-                lines.append(f"├ Verkaufspreis » {price:.2f} {self._config.quote_currency}")
-                change = (price / entry - 1) * 100
-                lines.append(f"├ Einstieg » {entry:.2f} {self._config.quote_currency}")
-                lines.append(f"└ Ergebnis » {change:+.2f} % (brutto, ohne Gebühren)")
-            else:
-                lines.append(f"└ Einstieg » {entry:.2f} {self._config.quote_currency}")
-            return "\n".join(lines)
-        self._notify(build)
+        self._notify(lambda: sale_completed_message(
+            label=self._label(), buy_txid=position.trailing.buy_txid, sell_txid=order.txid,
+            volume=volume, entry_price=position.trailing.entry_price, sell_price=order.price,
+            base=self._config.base_currency, quote=self._config.quote_currency,
+        ))
 
     def _notify_followup_buy(self, price):
         self._notify(lambda: (
