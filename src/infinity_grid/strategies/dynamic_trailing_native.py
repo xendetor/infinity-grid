@@ -1,8 +1,8 @@
 """Fail-closed native Kraken Spot trailing-stop submission.
 
-This gateway is intentionally NOT enabled by default. The strategy must arm
-positions at their profit target and reconcile unknown submissions before
-this can replace the existing market-sell path.
+The gateway only sends an order when the strategy has armed the position and
+the live gate is open. Unknown submissions are never retried; an insufficient
+free balance is different: nothing was sent, so a later retry is safe.
 """
 from decimal import Decimal, InvalidOperation
 
@@ -13,6 +13,20 @@ from infinity_grid.strategies.trailing_order_reference import trailing_client_or
 
 class UnsafeNativeTrailingSubmission(RuntimeError):
     """Native order cannot be safely submitted or verified."""
+
+
+class InsufficientNativeSellBalance(UnsafeNativeTrailingSubmission):
+    """The free base currency does not cover the sell volume.
+
+    Raised before anything is claimed or sent, so the caller may retry later
+    instead of treating it as a fatal error.
+    """
+
+    def __init__(self, message: str, *, available: Decimal | None = None,
+                 needed: Decimal | None = None):
+        super().__init__(message)
+        self.available = available
+        self.needed = needed
 
 
 class DynamicTrailingNativeGateway:
@@ -50,8 +64,18 @@ class DynamicTrailingNativeGateway:
             available = Decimal(str(self.exchange.get_pair_balance().base_available))
         except (AttributeError, ValueError, TypeError, InvalidOperation) as exc:
             raise UnsafeNativeTrailingSubmission("Unverifiable Kraken constraints") from exc
-        if not available.is_finite() or available < amount or truncated != amount:
-            raise UnsafeNativeTrailingSubmission("Insufficient balance or precision mismatch")
+        # The free balance is "total - hold" computed in floating point, so an
+        # exact match (no spare coins besides the positions) can arrive a hair
+        # too small. Half a lot step is far above that noise and far below any
+        # real shortage, which is at least one full step.
+        tolerance = Decimal(1).scaleb(-pair.lot_decimals) / 2
+        if (not available.is_finite() or available + tolerance < amount
+                or truncated != amount):
+            raise InsufficientNativeSellBalance(
+                "Insufficient balance or precision mismatch",
+                available=available if available.is_finite() else None,
+                needed=amount,
+            )
         if self.service.claim_sell_submission(buy_txid) is None:
             return None
         try:
