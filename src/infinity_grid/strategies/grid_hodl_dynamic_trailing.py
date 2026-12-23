@@ -46,6 +46,18 @@ FOLLOWUP_RETRY_SECONDS = 30.0
 TRANSIENT_PAUSE_SECONDS = 30.0
 TRANSIENT_WARN_SECONDS = 3600.0
 
+# A filled buy whose confirmation lags behind (Kraken REST slower than the
+# websocket) is looked at again at this pace, at most this many times.
+BUY_CONFIRM_RETRY_SECONDS = 15.0
+BUY_CONFIRM_MAX_TRIES = 20
+
+# Kraken may close a completely filled limit buy one lot step below the ordered
+# volume (seen with ETH: ordered 0.00698445, executed 0.00698444). A closed buy
+# is accepted if the executed volume is within this share of the ordered volume;
+# the position then uses the executed volume, which is what is actually held.
+BUY_SHORTFALL_TOLERANCE = Decimal("0.01")
+BUY_ANOMALY_WARN_SECONDS = 3600.0
+
 
 class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
     def __init__(self, config, event_bus, state_machine, db):
@@ -64,6 +76,9 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._followup_wait_logged = set()
         self._transient_pause_until = 0.0
         self._transient_warned_at = None
+        self._buy_confirm_retry_at = {}
+        self._buy_confirm_tries = {}
+        self._buy_anomaly_warned_at = {}
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
         if self._config.dry_run:
@@ -71,11 +86,17 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         if txid_to_delete is None:
             LOG.warning("Ignoring unassociated GridHODL trailing sell request")
             return
+        if monotonic() < self._timers("_buy_confirm_retry_at").get(txid_to_delete, 0.0):
+            return  # a lagging confirmation is re-checked at a fixed pace, not on every tick
         order = self._rest_api.get_order_with_retry(txid=txid_to_delete)
-        volume = Decimal(str(order.vol_exec))
-        if (order.status != self._exchange_domain.CLOSED or not volume.is_finite()
-                or volume <= 0 or volume != Decimal(str(getattr(order, "vol", volume)))):
-            LOG.warning("Buy %s not fully confirmed; awaiting reconciliation", txid_to_delete)
+        executed = Decimal(str(order.vol_exec))
+        if (order.status != self._exchange_domain.CLOSED
+                or not executed.is_finite() or executed <= 0):
+            self._defer_buy_confirmation(txid_to_delete, order_price)
+            return
+        ordered = Decimal(str(getattr(order, "vol", executed)))
+        if not self._buy_volume_plausible(ordered, executed):
+            self._report_buy_volume_anomaly(txid_to_delete, ordered, executed)
             return
         if (order.side != self._exchange_domain.BUY
                 or not self._belongs_to_grid(order)):
@@ -84,13 +105,84 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         if not entry_price.is_finite() or entry_price <= 0:
             raise ValueError("Invalid confirmed buy price")
         created = self._trailing_service.register_filled_buy(
-            buy_txid=txid_to_delete, entry_price=entry_price, executed_volume=volume,
+            buy_txid=txid_to_delete, entry_price=entry_price, executed_volume=executed,
             target_percent=Decimal(str(self._config.profit_target_percent)),
             trail_percent=Decimal(str(self._config.trailing_distance_percent)),
         )
         self._orderbook_table.remove(filters={"txid": txid_to_delete})
+        self._clear_buy_confirmation(txid_to_delete)
         if created:
-            self._notify_buy_confirmed(txid_to_delete, entry_price, volume)
+            self._notify_buy_confirmed(txid_to_delete, entry_price, executed)
+
+    # ------------------------------------------------------------------
+    # Filled buys that are not confirmed yet, or report an odd volume.
+    @staticmethod
+    def _buy_volume_plausible(ordered, executed):
+        """True if a closed buy executed (almost) everything it was ordered to."""
+        if not ordered.is_finite() or ordered <= 0:
+            return False
+        shortfall = ordered - executed
+        return 0 <= shortfall <= ordered * BUY_SHORTFALL_TOLERANCE
+
+    def _unsold_table(self):
+        return getattr(self, "_unsold_buy_order_txids_table", None)
+
+    def _clear_buy_confirmation(self, txid):
+        self._timers("_buy_confirm_retry_at").pop(txid, None)
+        self._timers("_buy_confirm_tries").pop(txid, None)
+        table = self._unsold_table()
+        if table is not None and table.get(filters={"txid": txid}).first():
+            table.remove(txid=txid)
+
+    def _defer_buy_confirmation(self, txid, order_price):
+        """The buy is not closed yet (REST lags the websocket): look again soon.
+
+        The txid goes into the grid's own table of unsold buys, which the base
+        class re-processes on ticker updates. The check above keeps that to one
+        REST call per ``BUY_CONFIRM_RETRY_SECONDS`` instead of one per tick.
+        """
+        tries = self._timers("_buy_confirm_tries")
+        tries[txid] = tries.get(txid, 0) + 1
+        table = self._unsold_table()
+        if tries[txid] > BUY_CONFIRM_MAX_TRIES:
+            # Stop polling. The buy stays in the orderbook and is examined again
+            # at the next start; nobody is told it is handled.
+            tries.pop(txid, None)
+            self._timers("_buy_confirm_retry_at").pop(txid, None)
+            if table is not None and table.get(filters={"txid": txid}).first():
+                table.remove(txid=txid)
+            LOG.error("Buy %s still not confirmed after %d checks; giving up until the next start",
+                      txid, BUY_CONFIRM_MAX_TRIES)
+            self._notify(lambda: (
+                f"⚠️ {self._label()}"
+                f"\n├ Kauf-Order {txid} wurde von Kraken nicht als ausgeführt bestätigt"
+                f"\n└ Keine Trailing-Position angelegt, bitte bei Kraken prüfen und den Bot neu starten"
+            ))
+            return
+        if table is not None and not table.get(filters={"txid": txid}).first():
+            table.add(txid=txid, price=order_price)
+        self._timers("_buy_confirm_retry_at")[txid] = monotonic() + BUY_CONFIRM_RETRY_SECONDS
+        LOG.warning("Buy %s not confirmed as closed yet; check %d/%d in %d s",
+                    txid, tries[txid], BUY_CONFIRM_MAX_TRIES, int(BUY_CONFIRM_RETRY_SECONDS))
+
+    def _report_buy_volume_anomaly(self, txid, ordered, executed):
+        """A closed buy with a clearly different volume is not tracked, but never silent."""
+        table = self._unsold_table()
+        if table is not None and table.get(filters={"txid": txid}).first():
+            table.remove(txid=txid)
+        LOG.warning("Closed buy %s: ordered %s, executed %s; no trailing position created",
+                    txid, ordered, executed)
+        now = monotonic()
+        warned = self._timers("_buy_anomaly_warned_at")
+        if now - warned.get(txid, float("-inf")) < BUY_ANOMALY_WARN_SECONDS:
+            return
+        warned[txid] = now
+        self._notify(lambda: (
+            f"⚠️ {self._label()}"
+            f"\n├ Kauf-Order {txid}: ausgeführt {executed} {self._config.base_currency}, "
+            f"bestellt {ordered} {self._config.base_currency}"
+            f"\n└ Keine Trailing-Position angelegt, bitte bei Kraken prüfen"
+        ))
 
     # ------------------------------------------------------------------
     # Telegram messages for the trailing lifecycle (texts: trailing_status.py).
