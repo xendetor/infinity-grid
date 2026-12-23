@@ -53,7 +53,7 @@ class Harness:
             userref=self.userref, dry_run=False, profit_target_percent=4.0,
             trailing_distance_percent=0.5, max_investment=MAX_INVESTMENT, interval=0.02,
             amount_per_grid=AMOUNT_PER_GRID, n_open_buy_orders=N_OPEN_BUY_ORDERS,
-            base_currency='BTC', quote_currency='EUR',
+            base_currency='BTC', quote_currency='EUR', name='Dynamic Trailing BTC/EUR',
         )
         self.orders = {}
         self.created = []
@@ -320,12 +320,15 @@ def test_five_positions_respect_cap_and_trail_independently(harness):
     assert len(bot._followup_buys.list_ready()) == 1
     assert h.open_buy_count() == 5
 
-    # 10. A slot frees up: the deferred follow-up buy takes it exactly once.
+    # 10. A slot frees up because buy b[2] fills. The deferred follow-up would sit
+    #     0.2 % away from that fresh buy (the same order twice), so it keeps waiting
+    #     and the grid's own top-up refills the slot instead. Nothing is doubled.
     h.set_ticker(39900.0)
     h.fill_buy(b[2], move_ticker=False)
     h.tick()
     assert len(h.created_buys()) == 8
-    assert not bot._followup_buys.list_ready()
+    assert len(bot._followup_buys.list_ready()) == 1
+    assert h.open_buy_count() == 5
     h.tick()
     assert len(h.created_buys()) == 8
     assert h.open_buy_count() == 5
