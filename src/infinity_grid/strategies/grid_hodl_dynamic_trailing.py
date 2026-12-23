@@ -16,6 +16,7 @@ from infinity_grid.strategies.dynamic_trailing_native import (
     DynamicTrailingNativeGateway,
     InsufficientNativeSellBalance,
 )
+from infinity_grid.strategies.trailing_errors import is_transient_exchange_error
 from infinity_grid.strategies.trailing_followup import FollowupBuyHandoff
 from infinity_grid.strategies.grid_hodl import GridHODLStrategy
 from infinity_grid.strategies.trailing_execution import SellPhase
@@ -36,6 +37,15 @@ LOG = getLogger(__name__)
 SELL_RETRY_SECONDS = 60.0
 SELL_WARN_SECONDS = 3600.0
 
+# A follow-up buy that waits for free quote currency re-checks the balance at
+# this pace (one REST call), never on every ticker update.
+FOLLOWUP_RETRY_SECONDS = 30.0
+
+# After a rate limit, timeout or connection problem the trailing processing
+# pauses for this long and then simply continues.
+TRANSIENT_PAUSE_SECONDS = 30.0
+TRANSIENT_WARN_SECONDS = 3600.0
+
 
 class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
     def __init__(self, config, event_bus, state_machine, db):
@@ -49,6 +59,11 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._next_status_at = None
         self._sell_retry_at = {}
         self._sell_warned_at = {}
+        self._followup_retry_at = {}
+        self._followup_verified_sells = {}
+        self._followup_wait_logged = set()
+        self._transient_pause_until = 0.0
+        self._transient_warned_at = None
 
     def _new_sell_order(self, order_price, txid_to_delete=None):
         if self._config.dry_run:
@@ -146,9 +161,50 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
     def _timers(self, name):
         table = getattr(self, name, None)
         if table is None:
-            table = {}
+            table = set() if name == "_followup_wait_logged" else {}
             setattr(self, name, table)
         return table
+
+    # ------------------------------------------------------------------
+    # Temporary exchange problems (rate limit, timeout, connection).
+    def _recoverable(self, exc):
+        """True if the error is temporary AND nothing ambiguous is left behind.
+
+        Every order write persists its intent before the request is sent. A
+        submission in doubt therefore shows up as SUBMITTING/UNKNOWN or as an
+        uncertain follow-up buy. In that case the bot still fails closed and
+        reconciles after the restart.
+        """
+        if not is_transient_exchange_error(exc):
+            return False
+        try:
+            if self._followup_buys.list_uncertain():
+                return False
+            return not any(
+                position.sell.phase in (SellPhase.UNKNOWN, SellPhase.SUBMITTING)
+                for position, _ in self._trailing_repository.list_positions()
+            )
+        except Exception:
+            LOG.exception("Could not verify that the durable state is clean")
+            return False
+
+    def _pause_after_transient(self, exc):
+        now = monotonic()
+        self._transient_pause_until = now + TRANSIENT_PAUSE_SECONDS
+        reason = (str(exc).splitlines() or [""])[0][:160]
+        LOG.warning(
+            "Kraken API temporarily unavailable (%s: %s); trailing processing paused for %d s",
+            type(exc).__name__, reason, int(TRANSIENT_PAUSE_SECONDS),
+        )
+        last = getattr(self, "_transient_warned_at", None)
+        if last is not None and now - last < TRANSIENT_WARN_SECONDS:
+            return
+        self._transient_warned_at = now
+        self._notify(lambda: (
+            f"⚠️ {self._label()}"
+            f"\n├ Kraken-API vorübergehend nicht nutzbar (Limit oder Verbindung)"
+            f"\n└ Der Bot läuft weiter, neuer Versuch in {int(TRANSIENT_PAUSE_SECONDS)} s"
+        ))
 
     def _client_id(self, side, txid):
         return trailing_client_order_id(side, self._config.userref, txid)
@@ -352,45 +408,105 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if sell.phase is SellPhase.FILLED and sell.exchange_txid:
                 self._followup_buys.register(sell.exchange_txid, sell.buy_txid)
 
+    def _followup_conflict(self, price):
+        """Describe why a follow-up buy at ``price`` would double an existing buy.
+
+        Same idea as the grid's own rule for open buy orders: two buys closer
+        than half an interval are one buy too many. This also covers a buy that
+        just filled and is now an unsold position. Purely local, no exchange call.
+        """
+        target = Decimal(str(price))
+        limit = Decimal(str(self._config.interval)) / 2
+        for open_price in self._get_current_buy_prices():
+            other = Decimal(str(open_price))
+            if other > 0 and abs(target / other - 1) < limit:
+                return f"open buy order at {other}"
+        for position, _ in self._trailing_repository.list_positions():
+            sell = position.sell
+            if sell.phase is SellPhase.FILLED or sell.requested_volume <= sell.executed_volume:
+                continue
+            entry = position.trailing.entry_price
+            if abs(target / entry - 1) < limit:
+                return f"unsold position {position.trailing.buy_txid} bought at {entry}"
+        return None
+
     def _process_followup_buys(self):
-        """Reuse original GridHODL buy method with durable pre-submit claim."""
+        """Reuse original GridHODL buy method with durable pre-submit claim.
+
+        Everything that can be decided locally is decided first, and the
+        lookup of a finished sale is cached. A follow-up that has to wait (grid
+        full, limit reached, price too close to another buy) therefore costs no
+        REST call per ticker update. Polling Kraken on every update exhausted
+        the API rate limit and shut the bot down.
+        """
         self._register_completed_followups()
         if self._config.dry_run or not self._grid_order_writes_allowed():
             return
         if self._followup_buys.list_uncertain():
             return
-        for handoff in self._followup_buys.list_ready():
-            sell_txid = handoff["sell_txid"]
-            sell_order = self._rest_api.get_order_with_retry(txid=sell_txid)
-            if (sell_order is None or sell_order.txid != sell_txid
-                    or sell_order.status != self._exchange_domain.CLOSED
-                    or not self._owns_native_sell(sell_order, handoff["buy_txid"])):
-                raise ValueError("Follow-up sell is not a confirmed bot sale")
-            position_record = self._trailing_repository.get(handoff["buy_txid"])
-            if (position_record is None or position_record[0].sell.phase is not SellPhase.FILLED
-                    or position_record[0].sell.exchange_txid != sell_txid
-                    or Decimal(str(sell_order.vol_exec)) != position_record[0].sell.requested_volume):
-                raise ValueError("Follow-up position is not fully filled")
+        if monotonic() < getattr(self, "_transient_pause_until", 0.0):
+            return
+        ready = self._followup_buys.list_ready()
+        if not ready:
+            return
+        retry_at = self._timers("_followup_retry_at")
+        verified = self._timers("_followup_verified_sells")
+        for handoff in ready:
             if (self._orderbook_table.count(filters={"side": self._exchange_domain.BUY})
                     >= self._config.n_open_buy_orders or self._max_investment_reached):
+                return
+            if monotonic() < retry_at.get(handoff["sell_txid"], 0.0):
                 continue
-            if self._rest_api.get_pair_balance().quote_available <= self._amount_per_grid_plus_fee:
-                continue
-            price = self._get_buy_order_price(last_price=float(sell_order.price))
-            acknowledged = None
+            try:
+                self._place_followup_buy(handoff, verified, retry_at)
+            except Exception as exc:
+                if not self._recoverable(exc):
+                    raise
+                self._pause_after_transient(exc)
+                return
 
-            def submit(**kwargs):
-                nonlocal acknowledged
-                if not self._followup_buys.claim(sell_txid):
-                    return None
-                kwargs.update(userref=None, client_order_id=self._client_id("buy", sell_txid))
-                acknowledged = self._rest_api.create_order(**kwargs)
-                return acknowledged
+    def _place_followup_buy(self, handoff, verified, retry_at):
+        sell_txid = handoff["sell_txid"]
+        sell_order = verified.get(sell_txid)
+        if sell_order is None:
+            sell_order = self._rest_api.get_order_with_retry(txid=sell_txid)
+        if (sell_order is None or sell_order.txid != sell_txid
+                or sell_order.status != self._exchange_domain.CLOSED
+                or not self._owns_native_sell(sell_order, handoff["buy_txid"])):
+            raise ValueError("Follow-up sell is not a confirmed bot sale")
+        position_record = self._trailing_repository.get(handoff["buy_txid"])
+        if (position_record is None or position_record[0].sell.phase is not SellPhase.FILLED
+                or position_record[0].sell.exchange_txid != sell_txid
+                or Decimal(str(sell_order.vol_exec)) != position_record[0].sell.requested_volume):
+            raise ValueError("Follow-up position is not fully filled")
+        verified[sell_txid] = sell_order  # a closed sale never changes
+        price = self._get_buy_order_price(last_price=float(sell_order.price))
+        conflict = self._followup_conflict(price)
+        if conflict:
+            logged = self._timers("_followup_wait_logged")
+            if sell_txid not in logged:
+                logged.add(sell_txid)
+                LOG.info("Follow-up buy for sale %s waits: price %s is too close to %s",
+                         sell_txid, price, conflict)
+            return
+        if self._rest_api.get_pair_balance().quote_available <= self._amount_per_grid_plus_fee:
+            retry_at[sell_txid] = monotonic() + FOLLOWUP_RETRY_SECONDS
+            return
+        acknowledged = None
 
-            self.new_buy_order(order_price=price, submit=submit)
-            if acknowledged is not None:
-                self._followup_buys.complete(sell_txid, acknowledged.txid)
-                self._notify_followup_buy(price)
+        def submit(**kwargs):
+            nonlocal acknowledged
+            if not self._followup_buys.claim(sell_txid):
+                return None
+            kwargs.update(userref=None, client_order_id=self._client_id("buy", sell_txid))
+            acknowledged = self._rest_api.create_order(**kwargs)
+            return acknowledged
+
+        self.new_buy_order(order_price=price, submit=submit)
+        if acknowledged is not None:
+            self._followup_buys.complete(sell_txid, acknowledged.txid)
+            verified.pop(sell_txid, None)
+            self._notify_followup_buy(price)
 
     def _reconcile_confirmed_sells(self, received_order: OrderInfoSchema | None = None):
         for position, _ in self._trailing_repository.list_positions():
@@ -508,6 +624,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._maybe_send_status()
         if not self._ready_to_trade or self._state_machine.state != States.RUNNING:
             return
+        if monotonic() < getattr(self, "_transient_pause_until", 0.0):
+            return
         try:
             now = monotonic()
             due = now >= getattr(self, "_next_recovery_check", now + 1)
@@ -535,6 +653,9 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                     self._trailing_service.arm_native_sell(position.trailing.buy_txid, price)
             self._submit_triggered_sells()
             self._process_followup_buys()
-        except Exception:
+        except Exception as exc:
+            if self._recoverable(exc):
+                self._pause_after_transient(exc)
+                return
             LOG.exception("Native trailing processing failed; durable orders will be reconciled on restart")
             self._state_machine.transition_to(States.ERROR)
