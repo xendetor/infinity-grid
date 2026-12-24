@@ -363,7 +363,7 @@ Die ursprünglichen Strategien bleiben unverändert wählbar. Ausführliche Erkl
 | `GridSell` | Wie GridHODL, verkauft aber je Zyklus die komplette gekaufte Menge. |
 | `SWING` | GridHODL-Variante, die bei steigenden Kursen auch vorhandene Bestände verkaufen kann. Mit Vorsicht verwenden. |
 | `cDCA` | Gestaffelte Käufe bei festen Kursintervallen, keine Verkäufe. |
-| `GridHODL_DynamicTrailing` | Neu: Käufe wie GridHODL, aber Verkauf der kompletten gekaufte Menge (wie GridSell) über einen nativen Kraken-Trailing-Stop ab Gewinnziel. Sammelt keine Basiswährung an. |
+| `GridHODL_DynamicTrailing` | Neu: Käufe wie GridHODL, aber Verkauf der kompletten gekauften Menge (wie GridSell) über einen nativen Kraken-Trailing-Stop ab Gewinnziel. Sammelt keine Basiswährung an. |
 
 ## Tests und CI
 
