@@ -6,7 +6,9 @@
 
 # Infinity Grid with native Kraken trailing stop (`GridHODL_DynamicTrailing`)
 
-This repository is a fork of <a href="https&#58;//github.com/btschwertfeger/infinity-grid">btschwertfeger/infinity-grid</a>, a grid trading bot for Kraken Spot. The fork adds one more strategy, **`GridHODL_DynamicTrailing`**: like `GridHODL` it buys in steps as the price falls, but it places **no fixed sell order**. Instead it waits until a position reaches a profit target (default: +4 %) and then hands the sale over to a **native Kraken trailing stop** (default: 0.5 % distance). This lets a rally continue beyond the profit target.
+This repository is a fork of <a href="https&#58;//github.com/btschwertfeger/infinity-grid">btschwertfeger/infinity-grid</a>, a grid trading bot for Kraken Spot. The fork adds one more strategy, **`GridHODL_DynamicTrailing`**. The **buy side** works like `GridHODL`: staggered limit buys as the price falls. The **sell side** is different: the strategy places **no fixed sell order**. Instead it waits until a position reaches a profit target (default: +4 %) and then hands the sale over to a **native Kraken trailing stop** (default: 0.5 % distance). This lets a rally continue beyond the profit target.
+
+**Important: the sell volume.** The strategy sells **the complete bought (executed) volume** of each position. In this respect it behaves like `GridSell` and **not** like `GridHODL`: no base currency (for example BTC or ETH) is accumulated, and after the sale the proceeds are entirely in the quote currency (for example EUR).
 
 The core features of the original bot (GridHODL, GridSell, SWING, cDCA, database, Telegram, metrics endpoint) are preserved. The new strategy is an addition and does not replace any existing one.
 
@@ -37,7 +39,15 @@ Grid trading takes advantage of price swings: the bot places a series of buy and
   <em>Figure 1: Buying low and selling high in volatile markets (figure from the original project; the currency pairs are for illustration only)</em>
 </div>
 
-The new strategy in this fork only changes the **sell side**: instead of a fixed markup it uses a native Kraken trailing stop.
+The new strategy in this fork only changes the **sell side**: instead of a fixed markup it uses a native Kraken trailing stop and sells the **complete bought volume**. This is how it differs from the two original strategies it follows on the buy side:
+
+| | `GridHODL` | `GridSell` | `GridHODL_DynamicTrailing` |
+| --- | --- | --- | --- |
+| Buy | staggered limit buys | staggered limit buys | staggered limit buys (GridHODL logic) |
+| Type of sale | limit order with a fixed markup | limit order with a fixed markup | native trailing stop from the profit target |
+| Sell volume | calculated from the amount per order and the sell price, so smaller than the bought volume | complete bought volume | complete bought volume |
+| Base currency accumulates | yes, the remainder stays | no | no |
+| Proceeds | quote currency plus accumulated base currency | quote currency | quote currency |
 
 ## Features of the new strategy
 
@@ -47,6 +57,7 @@ The new strategy in this fork only changes the **sell side**: instead of a fixed
 | One position per buy | Every confirmed buy is stored as its own position with its own entry price and its own target. |
 | No sell before the target | Until the profit target is reached there is no sell order at Kraken. The bot only watches the price. |
 | Native trailing stop | At the profit target (default +4 % over the entry price) the bot places a Kraken `trailing-stop` order with offset `+0.5%` for the volume of that position. |
+| Sell volume | Each position sells **exactly the bought (executed) volume**, like `GridSell`. Unlike `GridHODL`, no base currency is left over and none is accumulated. |
 | Reconciliation with Kraken | Partial fills, duplicate events, expiry and cancellation are reconciled with the order state at Kraken. Filled volume is never counted twice. |
 | Exactly one follow-up buy | Only after a fully confirmed sale does the existing GridHODL logic place exactly one new buy. If there is no free slot in the grid or the investment limit is reached, it is deferred. |
 | Restart-safe | Positions and order intents are stored in the database (PostgreSQL or SQLite). After a restart the bot reconciles instead of re-sending. |
@@ -61,9 +72,9 @@ The new strategy in this fork only changes the **sell side**: instead of a fixed
 Example values: price 50,000 €, interval 2 %, target 4 %, distance 0.5 %.
 
 1. **Buy:** The bot places a limit buy order at about 49,020 € (2 % below the price). More buys follow, each 2 % lower, until `N_OPEN_BUY_ORDERS` is reached.
-2. **Fill:** When a buy is completely filled, the bot stores the position with entry price and volume. **No** sell order is placed.
+2. **Fill:** When a buy is completely filled, the bot stores the position with entry price and the executed volume. **No** sell order is placed.
 3. **Activation:** When the price reaches 4 % above the entry (here about 50,980 €), the bot places a native trailing-stop sell order for exactly that position. The trigger follows the highest price after the order was accepted, minus 0.5 %.
-4. **Sale:** When the price falls by the distance from its high, Kraken sells at market price. If the price turns around right after the target, the sale can end below +4 % (around +3.5 %). Fees come on top.
+4. **Sale:** When the price falls by the distance from its high, Kraken sells **the complete bought volume** at market price. No base currency is kept back (unlike `GridHODL`). If the price turns around right after the target, the sale can end below +4 % (around +3.5 %). Fees come on top.
 5. **Follow-up buy:** After a fully confirmed sale the bot places exactly one new buy through the GridHODL logic.
 
 With several positions each one runs independently: its own target, its own trailing order.
@@ -311,6 +322,8 @@ In addition, this strategy sends the hourly status message. It is structured lik
 └ Aktive Trailing-Verkäufe bei Kraken: 1
 ```
 
+"gehalten" (held) is the volume of the positions that are not sold yet, not accumulated base currency.
+
 If a sale confirmation is unclear or a sale ended with a remainder, an additional warning line with ⚠️ appears.
 
 ## Safety mechanisms
@@ -350,7 +363,7 @@ The original strategies remain selectable and unchanged. Detailed explanations a
 | `GridSell` | Like GridHODL, but sells the complete bought volume in each cycle. |
 | `SWING` | GridHODL variant that can also sell existing holdings when prices rise. Use with care. |
 | `cDCA` | Staggered buys at fixed price intervals, no sells. |
-| `GridHODL_DynamicTrailing` | New: buys like GridHODL, sells through a native Kraken trailing stop once the profit target is reached. |
+| `GridHODL_DynamicTrailing` | New: buys like GridHODL, but sells the complete bought volume (like GridSell) through a native Kraken trailing stop once the profit target is reached. Does not accumulate base currency. |
 
 ## Tests and CI
 
@@ -366,6 +379,7 @@ In addition there is a read-only Kraken connection test in `scripts/kraken_reado
 
 - There is **no automated test against the real Kraken API**. The Kraken side is simulated in the tests.
 - **No stop-loss.** Positions are held until the profit target.
+- **No accumulation of base currency.** Unlike `GridHODL`, this strategy sells the complete position. The profit is in the quote currency, so your amount of BTC or ETH does not grow.
 - A trailing stop is executed at market price. The proceeds can be below the target, and fees apply.
 - If a buy order is cancelled after a partial fill, the remainder is not sold via trailing. The bot only logs a warning.
 - The bot manages one trading pair per process. For more pairs use a separate Compose project, its own `USERREF` and its own API key.

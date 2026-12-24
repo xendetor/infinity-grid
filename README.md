@@ -6,7 +6,9 @@
 
 # Infinity Grid mit nativem Kraken-Trailing-Stop (`GridHODL_DynamicTrailing`)
 
-Dieses Repository ist ein Fork von <a href="https&#58;//github.com/btschwertfeger/infinity-grid">btschwertfeger/infinity-grid</a>, einem Grid-Trading-Bot für Kraken Spot. Der Fork ergänzt eine zusätzliche Strategie, **`GridHODL_DynamicTrailing`**: Sie kauft wie `GridHODL` gestaffelt auf Kursrückgänge, legt aber **keine feste Verkaufsorder** an. Stattdessen wartet sie, bis eine Position ein Gewinnziel erreicht (Standard: +4 %), und übergibt den Verkauf dann an einen **nativen Kraken-Trailing-Stop** (Standard: 0,5 % Abstand). So kann ein Anstieg über das Gewinnziel hinaus mitgenommen werden.
+Dieses Repository ist ein Fork von <a href="https&#58;//github.com/btschwertfeger/infinity-grid">btschwertfeger/infinity-grid</a>, einem Grid-Trading-Bot für Kraken Spot. Der Fork ergänzt eine zusätzliche Strategie, **`GridHODL_DynamicTrailing`**. Der **Kauf** läuft wie bei `GridHODL`: gestaffelte Limit-Käufe auf Kursrückgänge. Beim **Verkauf** unterscheidet sich die Strategie: Sie legt **keine feste Verkaufsorder** an, sondern wartet, bis eine Position ein Gewinnziel erreicht (Standard: +4 %), und übergibt den Verkauf dann an einen **nativen Kraken-Trailing-Stop** (Standard: 0,5 % Abstand). So kann ein Anstieg über das Gewinnziel hinaus mitgenommen werden.
+
+**Wichtig zur Verkaufsmenge:** Die Strategie verkauft je Position **die komplette gekaufte (ausgeführte) Menge**. Sie verhält sich in diesem Punkt wie `GridSell` und **nicht** wie `GridHODL`: Es wird keine Basiswährung (z. B. BTC oder ETH) angesammelt, und nach dem Verkauf liegt der Erlös vollständig in der Quotewährung (z. B. EUR).
 
 Die Grundfunktionen des ursprünglichen Bots (GridHODL, GridSell, SWING, cDCA, Datenbank, Telegram, Metrik-Endpunkt) bleiben erhalten. Die neue Strategie ist zusätzlich wählbar und ersetzt keine bestehende.
 
@@ -37,7 +39,15 @@ Grid-Trading nutzt Kursschwankungen: Der Bot setzt in festen Abständen eine Rei
   <em>Abbildung 1: Günstig kaufen, teuer verkaufen in volatilen Märkten (Abbildung aus dem Originalprojekt, die Währungspaare dienen nur der Illustration)</em>
 </div>
 
-Die neue Strategie dieses Forks ändert nur die **Verkaufsseite**: Statt eines festen Aufschlags nutzt sie einen nativen Kraken-Trailing-Stop.
+Die neue Strategie dieses Forks ändert nur die **Verkaufsseite**: Statt eines festen Aufschlags nutzt sie einen nativen Kraken-Trailing-Stop und verkauft dabei die **komplette gekaufte Menge**. So unterscheidet sie sich von den beiden Original-Strategien, an denen sie sich beim Kauf orientiert:
+
+| | `GridHODL` | `GridSell` | `GridHODL_DynamicTrailing` |
+| --- | --- | --- | --- |
+| Kauf | gestaffelte Limit-Käufe | gestaffelte Limit-Käufe | gestaffelte Limit-Käufe (GridHODL-Logik) |
+| Verkaufsart | Limit-Order mit festem Aufschlag | Limit-Order mit festem Aufschlag | nativer Trailing-Stop ab Gewinnziel |
+| Verkaufsmenge | aus Betrag pro Order und Verkaufspreis berechnet, also kleiner als die gekaufte Menge | komplette gekaufte Menge | komplette gekaufte Menge |
+| Basiswährung sammelt sich an | ja, der Rest bleibt liegen | nein | nein |
+| Erlös | Quotewährung plus angesammelte Basiswährung | Quotewährung | Quotewährung |
 
 ## Funktionen der neuen Strategie
 
@@ -47,6 +57,7 @@ Die neue Strategie dieses Forks ändert nur die **Verkaufsseite**: Statt eines f
 | Positionen pro Kauf | Jeder bestätigte Kauf wird als eigene Position gespeichert, mit eigenem Einstiegskurs und eigenem Ziel. |
 | Kein Verkauf vor dem Ziel | Bis zum Gewinnziel liegt bei Kraken keine Verkaufsorder. Der Bot beobachtet nur den Kurs. |
 | Nativer Trailing-Stop | Beim Gewinnziel (Standard +4 % auf den Einstiegskurs) legt der Bot für die Menge dieser Position eine Kraken-Order `trailing-stop` mit Offset `+0.5%` an. |
+| Verkaufsmenge | Pro Position wird die **exakt gekaufte (ausgeführte) Menge** verkauft, wie bei `GridSell`. Anders als bei `GridHODL` bleibt keine Basiswährung übrig, und es wird keine angesammelt. |
 | Abstimmung mit Kraken | Teilfüllungen, doppelte Ereignisse, Ablauf und Storno werden mit dem Orderstand bei Kraken abgeglichen. Gefüllte Mengen werden nie doppelt gezählt. |
 | Genau ein Folgekauf | Erst nach vollständig bestätigtem Verkauf entsteht über die vorhandene GridHODL-Logik genau ein neuer Kauf. Ist kein Platz im Raster oder das Investitionslimit erreicht, wird er aufgeschoben. |
 | Neustartfest | Positionen und Orderabsichten liegen in der Datenbank (PostgreSQL oder SQLite). Nach einem Neustart wird abgeglichen statt neu gesendet. |
@@ -61,9 +72,9 @@ Die neue Strategie dieses Forks ändert nur die **Verkaufsseite**: Statt eines f
 Beispielwerte: Kurs 50.000 €, Intervall 2 %, Ziel 4 %, Abstand 0,5 %.
 
 1. **Kauf:** Der Bot setzt eine Limit-Kauforder bei etwa 49.020 € (2 % unter dem Kurs). Weitere Käufe folgen je 2 % tiefer, bis `N_OPEN_BUY_ORDERS` erreicht ist.
-2. **Füllung:** Wird ein Kauf vollständig ausgeführt, speichert der Bot die Position mit Einstiegskurs und Menge. Es wird **keine** Verkaufsorder angelegt.
+2. **Füllung:** Wird ein Kauf vollständig ausgeführt, speichert der Bot die Position mit Einstiegskurs und der ausgeführten Menge. Es wird **keine** Verkaufsorder angelegt.
 3. **Aktivierung:** Erreicht der Kurs 4 % über dem Einstieg (hier etwa 50.980 €), legt der Bot für genau diese Position eine native Trailing-Stop-Verkaufsorder an. Der Trigger folgt dem höchsten Kurs nach Annahme der Order, abzüglich 0,5 %.
-4. **Verkauf:** Fällt der Kurs um den Abstand vom Hoch, verkauft Kraken zum Marktpreis. Dreht der Kurs direkt nach dem Ziel um, kann der Verkauf unter +4 % liegen (etwa bei +3,5 %). Gebühren kommen hinzu.
+4. **Verkauf:** Fällt der Kurs um den Abstand vom Hoch, verkauft Kraken **die komplette gekaufte Menge** zum Marktpreis. Es bleibt keine Basiswährung zurück (anders als bei `GridHODL`). Dreht der Kurs direkt nach dem Ziel um, kann der Verkauf unter +4 % liegen (etwa bei +3,5 %). Gebühren kommen hinzu.
 5. **Folgekauf:** Nach vollständig bestätigtem Verkauf platziert der Bot genau einen neuen Kauf über die GridHODL-Logik.
 
 Bei mehreren Positionen läuft jede Position unabhängig: eigenes Ziel, eigene Trailing-Order.
@@ -311,6 +322,8 @@ Zusätzlich sendet diese Strategie die stündliche Statusmeldung. Sie ist so auf
 └ Aktive Trailing-Verkäufe bei Kraken: 1
 ```
 
+„gehalten“ ist die Menge der noch nicht verkauften Positionen, keine angesammelte Basiswährung.
+
 Bei unklarer Verkaufsbestätigung oder einem Verkauf mit Restmenge erscheint zusätzlich eine Warnzeile mit ⚠️.
 
 ## Sicherheitsmechanismen
@@ -350,7 +363,7 @@ Die ursprünglichen Strategien bleiben unverändert wählbar. Ausführliche Erkl
 | `GridSell` | Wie GridHODL, verkauft aber je Zyklus die komplette gekaufte Menge. |
 | `SWING` | GridHODL-Variante, die bei steigenden Kursen auch vorhandene Bestände verkaufen kann. Mit Vorsicht verwenden. |
 | `cDCA` | Gestaffelte Käufe bei festen Kursintervallen, keine Verkäufe. |
-| `GridHODL_DynamicTrailing` | Neu: Käufe wie GridHODL, Verkauf über nativen Kraken-Trailing-Stop ab Gewinnziel. |
+| `GridHODL_DynamicTrailing` | Neu: Käufe wie GridHODL, aber Verkauf der kompletten gekauften Menge (wie GridSell) über einen nativen Kraken-Trailing-Stop ab Gewinnziel. Sammelt keine Basiswährung an. |
 
 ## Tests und CI
 
@@ -366,6 +379,7 @@ Zusätzlich liegt ein schreibgeschützter Kraken-Verbindungstest in `scripts/kra
 
 - Es gibt **keinen automatisierten Test gegen die echte Kraken-API**. Die Kraken-Seite ist in den Tests simuliert.
 - **Kein Stop-Loss.** Positionen werden bis zum Gewinnziel gehalten.
+- **Keine Ansammlung von Basiswährung.** Anders als `GridHODL` verkauft diese Strategie die komplette Position. Der Gewinn liegt in der Quotewährung, die Menge an BTC oder ETH wächst dadurch nicht.
 - Ein Trailing-Stop wird zum Marktpreis ausgeführt. Der Erlös kann unter dem Ziel liegen, und es fallen Gebühren an.
 - Wird eine Kauforder nach einer Teilfüllung storniert, wird die Restmenge nicht per Trailing verkauft. Der Bot meldet nur eine Warnung.
 - Der Bot verwaltet ein Handelspaar pro Prozess. Für weitere Paare eigenes Compose-Projekt, eigene `USERREF` und eigenen API-Schlüssel verwenden.
