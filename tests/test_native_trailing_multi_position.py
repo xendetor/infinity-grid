@@ -320,18 +320,22 @@ def test_five_positions_respect_cap_and_trail_independently(harness):
     assert len(bot._followup_buys.list_ready()) == 1
     assert h.open_buy_count() == 5
 
-    # 10. A slot frees up because buy b[2] fills. The deferred follow-up would sit
-    #     0.2 % away from that fresh buy (the same order twice), so it keeps waiting
-    #     and the grid's own top-up refills the slot instead. Nothing is doubled.
+    # 10. A slot frees up because buy b[2] fills. The deferred follow-up would sit 0.2 % away from
+    #     that fresh buy (the same order twice). It is not placed there: it moves down in whole grid
+    #     steps until it keeps one step from every other buy, or it keeps waiting. Either way the
+    #     slot is filled exactly once and no two open buys end up closer than the grid's own minimum.
     h.set_ticker(39900.0)
     h.fill_buy(b[2], move_ticker=False)
     h.tick()
     assert len(h.created_buys()) == 8
-    assert len(bot._followup_buys.list_ready()) == 1
+    assert len(bot._followup_buys.list_ready()) <= 1
     assert h.open_buy_count() == 5
     h.tick()
     assert len(h.created_buys()) == 8
     assert h.open_buy_count() == 5
+    open_prices = sorted(o.price for o in h.open_buys_at_exchange())
+    for lower, upper in zip(open_prices, open_prices[1:]):
+        assert upper / lower >= 1.0099, (lower, upper)
 
     # Peak exposure stayed at the guard level, never above the 70 EUR cap.
     assert 59.5 < h.peak <= MAX_INVESTMENT
