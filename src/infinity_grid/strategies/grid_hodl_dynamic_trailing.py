@@ -3,6 +3,7 @@
 Native orders are submitted only when the explicit live gate is open
 (see ``trailing_live_gate``); dry-run and every unmarked process stay locked.
 """
+import math
 from decimal import ROUND_UP, Decimal
 from logging import getLogger
 from time import monotonic
@@ -58,6 +59,19 @@ BUY_CONFIRM_MAX_TRIES = 20
 BUY_SHORTFALL_TOLERANCE = Decimal("0.01")
 BUY_ANOMALY_WARN_SECONDS = 3600.0
 
+# Follow-up buys keep one full grid step (the configured interval) away from every
+# open buy order, every unsold position and every follow-up placed a moment ago.
+# Several sales at nearly the same price would otherwise produce buys 0.1 % apart.
+# The tolerance (share of one grid step) keeps the exact grid spacing, which
+# rounding to the price precision can leave a hair below one step, from counting
+# as "too close".
+FOLLOWUP_SPACING_TOLERANCE = 0.01
+# A follow-up is moved down at most this share below its natural price; beyond
+# that it waits instead of landing far away from the market.
+FOLLOWUP_MAX_SHIFT = 0.30
+# Placed follow-ups count as neighbours even before the order book lists them.
+FOLLOWUP_RECENT_SECONDS = 120.0
+
 
 class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
     def __init__(self, config, event_bus, state_machine, db):
@@ -74,6 +88,7 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         self._followup_retry_at = {}
         self._followup_verified_sells = {}
         self._followup_wait_logged = set()
+        self._followup_recent = {}
         self._transient_pause_until = 0.0
         self._transient_warned_at = None
         self._buy_confirm_retry_at = {}
@@ -221,12 +236,18 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             base=self._config.base_currency, quote=self._config.quote_currency,
         ))
 
-    def _notify_followup_buy(self, price):
-        self._notify(lambda: (
-            f"🛒 Folgekauf gesetzt: {self._label()}"
-            f"\n├ Preis » {float(price):.2f} {self._config.quote_currency}"
-            f"\n└ Betrag » {self._config.amount_per_grid} {self._config.quote_currency}"
-        ))
+    def _notify_followup_buy(self, price, shifted_from=None, reason=None):
+        def build():
+            quote = self._config.quote_currency
+            lines = [f"├ Preis » {float(price):.2f} {quote}"]
+            if shifted_from is not None:
+                lines.append(
+                    f"├ Verschoben von {float(shifted_from):.2f} {quote}, "
+                    f"Abstand zu {reason or 'einem anderen Kauf'}",
+                )
+            lines.append(f"└ Betrag » {self._config.amount_per_grid} {quote}")
+            return f"🛒 Folgekauf gesetzt: {self._label()}\n" + "\n".join(lines)
+        self._notify(build)
 
     def _warn_if_unrecognized_buy(self, order):
         """Report a filled buy that the grid base class would silently ignore.
@@ -500,36 +521,77 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
             if sell.phase is SellPhase.FILLED and sell.exchange_txid:
                 self._followup_buys.register(sell.exchange_txid, sell.buy_txid)
 
-    def _followup_conflict(self, price):
-        """Describe why a follow-up buy at ``price`` would double an existing buy.
-
-        Same idea as the grid's own rule for open buy orders: two buys closer
-        than half an interval are one buy too many. This also covers a buy that
-        just filled and is now an unsold position. Purely local, no exchange call.
-        """
-        target = Decimal(str(price))
-        limit = Decimal(str(self._config.interval)) / 2
+    # ------------------------------------------------------------------
+    # Spacing of follow-up buys. Purely local, no exchange call.
+    def _followup_obstacles(self):
+        """Prices a follow-up buy must keep one grid step away from."""
+        obstacles = []
         for open_price in self._get_current_buy_prices():
-            other = Decimal(str(open_price))
-            if other > 0 and abs(target / other - 1) < limit:
-                return f"open buy order at {other}"
+            value = float(open_price)
+            if value > 0:
+                obstacles.append(("open", value))
         for position, _ in self._trailing_repository.list_positions():
             sell = position.sell
             if sell.phase is SellPhase.FILLED or sell.requested_volume <= sell.executed_volume:
                 continue
-            entry = position.trailing.entry_price
-            if abs(target / entry - 1) < limit:
-                return f"unsold position {position.trailing.buy_txid} bought at {entry}"
-        return None
+            obstacles.append(("position", float(position.trailing.entry_price)))
+        now = monotonic()
+        recent = self._timers("_followup_recent")
+        for key, (value, placed_at) in list(recent.items()):
+            if now - placed_at > FOLLOWUP_RECENT_SECONDS:
+                del recent[key]
+            else:
+                obstacles.append(("recent", value))
+        return obstacles
+
+    @staticmethod
+    def _describe_obstacle(kind, price):
+        names = {
+            "open": "offener Kauforder",
+            "position": "unverkaufter Position",
+            "recent": "soeben gesetztem Folgekauf",
+        }
+        return f"{names.get(kind, 'einem Kauf')} bei {price:.2f}"
+
+    def _spaced_followup_price(self, target):
+        """Price for a follow-up buy that keeps one grid step from every other buy.
+
+        Returns ``(price, reason)``. ``reason`` is None when the natural price
+        was free, otherwise the obstacle that forced the move. ``price`` is None
+        if the buy has to wait because no free price exists within
+        ``FOLLOWUP_MAX_SHIFT`` below its natural price. The follow-up moves down
+        in whole grid steps, exactly like the rungs of the grid itself.
+        """
+        natural = float(target)
+        step = math.log1p(float(self._config.interval))
+        limit = step * (1 - FOLLOWUP_SPACING_TOLERANCE)
+        obstacles = self._followup_obstacles()
+        price = natural
+        first = None
+        for _ in range(len(obstacles) + 2):
+            close = [item for item in obstacles if abs(math.log(price / item[1])) < limit]
+            if not close:
+                break
+            if first is None:
+                first = min(close, key=lambda item: abs(math.log(price / item[1])))
+            lowest = min(item[1] for item in close)
+            price = min(price, lowest * math.exp(-step))
+        else:
+            return None, first
+        if first is None:
+            return natural, None
+        if price < natural * (1 - FOLLOWUP_MAX_SHIFT):
+            return None, first
+        return float(self._rest_api.truncate(amount=price, amount_type="price")), first
 
     def _process_followup_buys(self):
         """Reuse original GridHODL buy method with durable pre-submit claim.
 
         Everything that can be decided locally is decided first, and the
         lookup of a finished sale is cached. A follow-up that has to wait (grid
-        full, limit reached, price too close to another buy) therefore costs no
-        REST call per ticker update. Polling Kraken on every update exhausted
-        the API rate limit and shut the bot down.
+        full, limit reached, no free price) therefore costs no REST call per
+        ticker update. Polling Kraken on every update exhausted the API rate
+        limit and shut the bot down.
         """
         self._register_completed_followups()
         if self._config.dry_run or not self._grid_order_writes_allowed():
@@ -572,15 +634,20 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
                 or Decimal(str(sell_order.vol_exec)) != position_record[0].sell.requested_volume):
             raise ValueError("Follow-up position is not fully filled")
         verified[sell_txid] = sell_order  # a closed sale never changes
-        price = self._get_buy_order_price(last_price=float(sell_order.price))
-        conflict = self._followup_conflict(price)
-        if conflict:
+        natural = self._get_buy_order_price(last_price=float(sell_order.price))
+        price, obstacle = self._spaced_followup_price(natural)
+        if price is None:
             logged = self._timers("_followup_wait_logged")
             if sell_txid not in logged:
                 logged.add(sell_txid)
-                LOG.info("Follow-up buy for sale %s waits: price %s is too close to %s",
-                         sell_txid, price, conflict)
+                LOG.info("Follow-up buy for sale %s waits: no free price within %d %% below %s",
+                         sell_txid, int(FOLLOWUP_MAX_SHIFT * 100), natural)
             return
+        reason = None
+        if obstacle is not None:
+            reason = self._describe_obstacle(*obstacle)
+            LOG.info("Follow-up buy for sale %s moved from %s to %s (one grid step from %s)",
+                     sell_txid, natural, price, reason)
         if self._rest_api.get_pair_balance().quote_available <= self._amount_per_grid_plus_fee:
             retry_at[sell_txid] = monotonic() + FOLLOWUP_RETRY_SECONDS
             return
@@ -598,7 +665,8 @@ class GridHODLDynamicTrailingStrategy(GridHODLStrategy):
         if acknowledged is not None:
             self._followup_buys.complete(sell_txid, acknowledged.txid)
             verified.pop(sell_txid, None)
-            self._notify_followup_buy(price)
+            self._timers("_followup_recent")[sell_txid] = (float(price), monotonic())
+            self._notify_followup_buy(price, natural if obstacle is not None else None, reason)
 
     def _reconcile_confirmed_sells(self, received_order: OrderInfoSchema | None = None):
         for position, _ in self._trailing_repository.list_positions():
